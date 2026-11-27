@@ -1,0 +1,6 @@
+paths:
+  ".github/workflows/publish.yml":
+    # TODO: remove when the pinned actionlint includes concurrency.queue support from
+    # https://github.com/rhysd/actionlint/pull/654
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\.'
