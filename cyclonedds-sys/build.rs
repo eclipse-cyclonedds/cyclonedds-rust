@@ -242,12 +242,11 @@ pub fn generate_bindings(
     // Fix rebuilds of the -sys crate.
     let time = cyclonedds_c_out_path
         .metadata()
-        .map(|metadata| filetime::FileTime::from_creation_time(&metadata))
-        .ok()
-        .flatten()
-        .unwrap_or(filetime::FileTime::zero());
+        .and_then(|metadata| metadata.created())
+        .unwrap_or(std::time::UNIX_EPOCH);
+    let times = std::fs::FileTimes::new().set_modified(time);
     for_each_file(&cyclonedds_c_out_path.join("include"), &|path| {
-        filetime::set_file_mtime(path, time).map_err(|source| BuildError::Vendoring {
+        std::fs::set_times(path, times).map_err(|source| BuildError::Vendoring {
             message: format!("could not reset mtime (to reduce rebuilds) on {path:?}"),
             source: VendoringError::Io(source),
         })
