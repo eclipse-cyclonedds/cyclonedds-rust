@@ -25,3 +25,6 @@ syn = { version = "3", default-features = false, features = [
 
 [dev-dependencies]
 trybuild = "1.0.116"
+
+[lints]
+workspace = true

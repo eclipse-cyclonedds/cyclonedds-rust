@@ -1,17 +1,24 @@
 //! Derive macro for the `Topicable` trait.
 
-use darling::{FromDeriveInput, FromField};
+use darling::FromDeriveInput;
+use field::Field;
 use proc_macro::TokenStream;
 use quote::{ToTokens, format_ident, quote};
 
-#[derive(Debug, FromField)]
-#[darling(attributes(dds))]
-struct Field {
-    ident: Option<syn::Ident>,
-    ty: syn::Type,
+#[expect(
+    clippy::option_if_let_else,
+    reason = "darling generates an if let for #[darling(default)]"
+)]
+mod field {
+    #[derive(Debug, darling::FromField)]
+    #[darling(attributes(dds))]
+    pub(super) struct Field {
+        pub(super) ident: Option<syn::Ident>,
+        pub(super) ty: syn::Type,
 
-    #[darling(default)]
-    key: bool,
+        #[darling(default)]
+        pub(super) key: bool,
+    }
 }
 
 #[derive(Debug, FromDeriveInput)]
@@ -22,6 +29,63 @@ struct TopicableAttributes {
     data: darling::ast::Data<(), Field>,
 
     type_name: Option<String>,
+}
+
+fn key_module(
+    ident: &syn::Ident,
+    key_mod: &syn::Ident,
+    keys: &[&Field],
+) -> proc_macro2::TokenStream {
+    let key_field_defs = keys.iter().map(|f| {
+        let n = &f.ident;
+        let t = &f.ty;
+        quote! { pub #n: #t }
+    });
+    let key_size_sum = keys.iter().map(|f| {
+        let t = &f.ty;
+        quote! {
+            <#t as ::cyclonedds::cdr_bounds::CdrBounds>::max_serialized_cdr_size()
+        }
+    });
+    let key_alignment_max = keys.iter().map(|f| {
+        let t = &f.ty;
+        quote! {
+            <#t as ::cyclonedds::cdr_bounds::CdrBounds>::alignment()
+        }
+    });
+
+    let key_name = format!("Key<{ident}>");
+    let key_field_names = keys.iter().map(|f| &f.ident);
+    quote! {
+        #[allow(non_snake_case)]
+        #[doc(hidden)]
+        mod #key_mod {
+            #[doc(hidden)]
+            #[derive(Default, serde::Serialize, serde::Deserialize, Clone, PartialEq, Hash)]
+            pub struct Key {
+                #(#key_field_defs),*
+            }
+
+            impl std::fmt::Debug for Key {
+                fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                    let mut debug = f.debug_struct(#key_name);
+                    #(
+                        debug.field(stringify!(#key_field_names), &self.#key_field_names);
+                    )*
+                    debug.finish()
+                }
+            }
+
+            impl ::cyclonedds::cdr_bounds::CdrBounds for Key {
+                fn max_serialized_cdr_size() -> ::cyclonedds::cdr_bounds::CdrSize {
+                    #(#key_size_sum)+*
+                }
+                fn alignment() -> usize {
+                    0 #(.max(#key_alignment_max))*
+                }
+            }
+        }
+    }
 }
 
 impl ToTokens for TopicableAttributes {
@@ -55,11 +119,6 @@ impl ToTokens for TopicableAttributes {
             )
         } else {
             let key_mod = format_ident!("__cyclonedds_topicable_{}", ident);
-            let key_field_defs = keys.iter().map(|f| {
-                let n = &f.ident;
-                let t = &f.ty;
-                quote! { pub #n: #t }
-            });
             let key_field_inits = keys.iter().map(|f| {
                 let n = &f.ident;
                 quote! { #n: self.#n.clone() }
@@ -68,51 +127,7 @@ impl ToTokens for TopicableAttributes {
                 let n = &f.ident;
                 quote! { #n: key.#n.clone() }
             });
-            let key_size_sum = keys.iter().map(|f| {
-                let t = &f.ty;
-                quote! {
-                    <#t as ::cyclonedds::cdr_bounds::CdrBounds>::max_serialized_cdr_size()
-                }
-            });
-            let key_alignment_max = keys.iter().map(|f| {
-                let t = &f.ty;
-                quote! {
-                    <#t as ::cyclonedds::cdr_bounds::CdrBounds>::alignment()
-                }
-            });
-
-            let key_name = format!("Key<{ident}>");
-            let key_field_names = keys.iter().map(|f| &f.ident);
-            tokens.extend(quote! {
-                #[allow(non_snake_case)]
-                #[doc(hidden)]
-                mod #key_mod {
-                    #[doc(hidden)]
-                    #[derive(Default, serde::Serialize, serde::Deserialize, Clone, PartialEq, Hash)]
-                    pub struct Key {
-                        #(#key_field_defs),*
-                    }
-
-                    impl std::fmt::Debug for Key {
-                        fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                            let mut debug = f.debug_struct(#key_name);
-                            #(
-                                debug.field(stringify!(#key_field_names), &self.#key_field_names);
-                            )*
-                            debug.finish()
-                        }
-                    }
-
-                    impl ::cyclonedds::cdr_bounds::CdrBounds for Key {
-                        fn max_serialized_cdr_size() -> ::cyclonedds::cdr_bounds::CdrSize {
-                            #(#key_size_sum)+*
-                        }
-                        fn alignment() -> usize {
-                            0 #(.max(#key_alignment_max))*
-                        }
-                    }
-                }
-            });
+            tokens.extend(key_module(ident, &key_mod, &keys));
             (
                 quote!(#key_mod::Key),
                 quote! {
@@ -187,9 +202,10 @@ impl ToTokens for TopicableAttributes {
 #[proc_macro_derive(Topicable, attributes(dds))]
 pub fn derive_topicable(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);
-    TopicableAttributes::from_derive_input(&input)
-        .map(|topicable| topicable.to_token_stream().into())
-        .unwrap_or_else(|e| e.write_errors().into())
+    TopicableAttributes::from_derive_input(&input).map_or_else(
+        |e| e.write_errors().into(),
+        |topicable| topicable.to_token_stream().into(),
+    )
 }
 
 #[cfg(test)]
@@ -211,10 +227,13 @@ mod tests {
         };
         let attributes = TopicableAttributes::from_derive_input(&input).unwrap();
         let fields = attributes.data.take_struct().unwrap();
-        let keys: Vec<_> = fields.fields.iter().filter(|f| f.key).collect();
-        assert_eq!(keys.len(), 2);
-        assert_eq!(keys[0].ident.as_ref().unwrap().to_string(), "id1");
-        assert_eq!(keys[1].ident.as_ref().unwrap().to_string(), "id2");
+        let keys: Vec<_> = fields
+            .fields
+            .iter()
+            .filter(|f| f.key)
+            .map(|field| field.ident.as_ref().unwrap().to_string())
+            .collect();
+        assert_eq!(keys, ["id1", "id2"]);
     }
 
     #[test]
