@@ -6,7 +6,7 @@
 }:
 let
   src = ../.;
-  rust-toolchain = pkgs.rust-bin.fromRustupToolchainFile "${src}/rust-toolchain.toml";
+  rust-toolchain = pkgs.rust-bin.fromRustupToolchainFile (src + "/rust-toolchain.toml");
   rust-platform = pkgs.makeRustPlatform {
     cargo = rust-toolchain;
     rustc = rust-toolchain;
@@ -19,7 +19,7 @@ let
         perSystem.self.cyclonedds-c
         rust-platform.bindgenHook
       ]
-      ++ (lib.optionals stdenv.isDarwin [ libiconv ]);
+      ++ (lib.optionals stdenv.hostPlatform.isDarwin [ libiconv ]);
     src =
       let
         fs = pkgs.lib.fileset;
