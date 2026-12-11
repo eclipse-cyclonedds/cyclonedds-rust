@@ -7,7 +7,7 @@
     # Specify that we need submodules for the vendored sources.
     self.submodules = true;
     # Nix
-    nixpkgs-stable.url = "github:nixos/nixpkgs?ref=nixos-26.05";
+    nixpkgs-stable.url = "github:nixos/nixpkgs?ref=nixos-26.11";
     nixpkgs-unstable.url = "github:nixos/nixpkgs?ref=nixos-unstable";
     nixpkgs-latest.url = "github:nixos/nixpkgs";
     nixpkgs.follows = "nixpkgs-stable";
