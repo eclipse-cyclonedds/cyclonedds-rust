@@ -1,8 +1,17 @@
+//! Generates Rust bindings for the system or vendored Cyclone DDS library.
+
 use std::path::{Path, PathBuf};
+
+#[cfg(feature = "vendored")]
+#[path = "build/vendored.rs"]
+mod vendored;
+
+#[cfg(feature = "vendored")]
+use vendored::generate_bindings;
 
 /// Wrapper to override bindgen callbacks so that link names for items ending in
 /// `_bindgen_wrapper` can be intercepted and mapped.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct BindgenWrapperCallbacks {
     /// Stores the list of names mapped during the generate name override phase
     /// so that they can be correctly emitted during link name override
@@ -11,11 +20,8 @@ struct BindgenWrapperCallbacks {
 }
 
 impl BindgenWrapperCallbacks {
-    /// Create a new wrapper with no mapped names.
-    pub fn new() -> Self {
-        Self {
-            mapped_names: Default::default(),
-        }
+    fn new() -> Self {
+        Self::default()
     }
 }
 
@@ -54,7 +60,7 @@ impl bindgen::callbacks::ParseCallbacks for BindgenWrapperCallbacks {
     }
 }
 
-/// Fix the exported bindings dependings on the platform.
+/// Fix platform-specific link names in the generated bindings.
 fn platform_fixup(target: &Target, bindings_path: &Path) {
     if target.os == "macos" {
         let contents = std::fs::read_to_string(bindings_path).expect("could not read bindings.rs");
@@ -68,12 +74,21 @@ fn env(var: &'static str) -> Result<String, BuildError> {
     std::env::var(var).map_err(|source| BuildError::Env { var, source })
 }
 
+/// Target platform for which Cargo is building the bindings.
+#[derive(Debug)]
 pub struct Target {
+    /// Operating system reported by Cargo.
     pub os: String,
+    /// CPU architecture reported by Cargo.
     pub arch: String,
 }
 
 impl Target {
+    /// Reads the target platform from Cargo's build-script environment.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if either target variable is missing or is not valid Unicode.
     pub fn from_env() -> Result<Self, BuildError> {
         let os = env("CARGO_CFG_TARGET_OS")?;
         let arch = env("CARGO_CFG_TARGET_ARCH")?;
@@ -82,29 +97,33 @@ impl Target {
     }
 }
 
+/// Errors encountered while preparing the C library and its bindings.
 #[derive(Debug)]
 pub enum BuildError {
+    /// Cargo did not provide a required environment variable.
     Env {
+        /// Name of the environment variable.
         var: &'static str,
+        /// Environment lookup error.
         source: std::env::VarError,
     },
+    /// Bindgen failed to generate the Rust bindings.
     Bindgen {
+        /// Generator error.
         source: bindgen::BindgenError,
     },
+    /// Preparing the vendored sources or installed headers failed.
+    #[cfg(feature = "vendored")]
     Vendoring {
+        /// Operation that failed.
         message: String,
-        source: VendoringError,
+        /// Underlying vendoring error.
+        source: vendored::VendoringError,
     },
-}
-
-#[derive(Debug)]
-pub enum VendoringError {
-    Io(std::io::Error),
-    StripPrefix(std::path::StripPrefixError),
 }
 
 #[cfg(not(feature = "vendored"))]
-pub fn generate_bindings(
+fn generate_bindings(
     mut bindgen: bindgen::Builder,
     _target: &Target,
 ) -> Result<bindgen::Bindings, BuildError> {
@@ -126,137 +145,6 @@ pub fn generate_bindings(
 
         bindgen = bindgen.clang_arg(format!("-I{}", cyclonedds_home.join("include").display()));
     }
-
-    // Prepare the bindings.
-    bindgen
-        .generate()
-        .map_err(|source| BuildError::Bindgen { source })
-}
-
-#[cfg(feature = "vendored")]
-pub fn generate_bindings(
-    mut bindgen: bindgen::Builder,
-    target: &Target,
-) -> Result<bindgen::Bindings, BuildError> {
-    fn for_each_file(
-        path: &Path,
-        f: &impl Fn(&Path) -> Result<(), BuildError>,
-    ) -> Result<(), BuildError> {
-        for entry in std::fs::read_dir(path).map_err(|source| BuildError::Vendoring {
-            message: format!("failed to read directory: {path:?}"),
-            source: VendoringError::Io(source),
-        })? {
-            let entry = entry.map_err(|source| BuildError::Vendoring {
-                message: "encountered invalid directory entry".to_string(),
-                source: VendoringError::Io(source),
-            })?;
-            if entry
-                .file_type()
-                .map_err(|source| BuildError::Vendoring {
-                    message: "unable to determine file type for directory entry".to_string(),
-                    source: VendoringError::Io(source),
-                })?
-                .is_dir()
-            {
-                for_each_file(&entry.path(), f)?;
-            } else {
-                f(&entry.path())?;
-            }
-        }
-        Ok(())
-    }
-
-    // Build Cyclone DDS from vendored sources.
-    println!("cargo:rerun-if-changed=vendor/cyclonedds-c");
-    let cyclonedds_c_out_path = PathBuf::from(env("OUT_DIR")?).join("cyclonedds-c-build");
-
-    let tempdir = tempfile::tempdir().map_err(|source| BuildError::Vendoring {
-        message: "failed to create tempdir".to_string(),
-        source: VendoringError::Io(source),
-    })?;
-
-    let original_vendored_src = Path::new("vendor/cyclonedds-c");
-    let tempdir_vendored_src = tempdir.path().join("cyclonedds-c-src");
-
-    for_each_file(original_vendored_src, &|path| {
-        let relative =
-            path.strip_prefix(original_vendored_src)
-                .map_err(|source| BuildError::Vendoring {
-                    message: format!(
-                        "could not strip prefix: {path:?} from {original_vendored_src:?}"
-                    ),
-                    source: VendoringError::StripPrefix(source),
-                })?;
-        let destination = tempdir_vendored_src.join(relative);
-        std::fs::create_dir_all(destination.parent().unwrap()).map_err(|source| {
-            BuildError::Vendoring {
-                message: format!("could not create directory for {destination:?}"),
-                source: VendoringError::Io(source),
-            }
-        })?;
-        std::fs::copy(path, &destination).map_err(|source| BuildError::Vendoring {
-            message: format!("could not copy sources from {path:?} to {destination:?}"),
-            source: VendoringError::Io(source),
-        })?;
-        Ok(())
-    })?;
-
-    let cross_compiling = env("HOST")? != env("TARGET")?;
-
-    if cross_compiling && target.os == "windows" {
-        // Fixup cross-compile issues when targeting Windows.
-        let cmakelists = tempdir_vendored_src.join("CMakeLists.txt");
-        let contents =
-            std::fs::read_to_string(&cmakelists).map_err(|source| BuildError::Vendoring {
-                message: format!("could not read CMakeLists.txt from tempdir: {cmakelists:?}"),
-                source: VendoringError::Io(source),
-            })?;
-        let patched = contents.replace("include(CMakeCPack.cmake)", "");
-
-        std::fs::write(&cmakelists, patched).map_err(|source| BuildError::Vendoring {
-            message: format!("could not write cross-compile changes to {cmakelists:?}"),
-            source: VendoringError::Io(source),
-        })?;
-    }
-
-    let mut cyclonedds_cmake = cmake::Config::new(&tempdir_vendored_src);
-    let mut cyclonedds_cmake = cyclonedds_cmake.out_dir(&cyclonedds_c_out_path);
-
-    cyclonedds_cmake = cyclonedds_cmake
-        .out_dir(&cyclonedds_c_out_path)
-        .define("BUILD_SHARED_LIBS", "OFF")
-        .define("BUILD_IDLC", "OFF")
-        .define("BUILD_DDSPERF", "OFF")
-        .define("ENABLE_SSL", "NO")
-        .define("ENABLE_SECURITY", "NO")
-        .define("CMAKE_INSTALL_LIBDIR", "lib")
-        // NOTE: this is to keep the symbols when building with `--release`.
-        .define("ENABLE_LTO", "NO");
-
-    if cross_compiling {
-        cyclonedds_cmake = cyclonedds_cmake.define("CMAKE_CROSSCOMPILING", "ON");
-    }
-
-    let cyclonedds_c = cyclonedds_cmake.build();
-
-    // Fix rebuilds of the -sys crate.
-    let time = cyclonedds_c_out_path
-        .metadata()
-        .and_then(|metadata| metadata.created())
-        .unwrap_or(std::time::UNIX_EPOCH);
-    let times = std::fs::FileTimes::new().set_modified(time);
-    for_each_file(&cyclonedds_c_out_path.join("include"), &|path| {
-        std::fs::set_times(path, times).map_err(|source| BuildError::Vendoring {
-            message: format!("could not reset mtime (to reduce rebuilds) on {path:?}"),
-            source: VendoringError::Io(source),
-        })
-    })?;
-
-    println!(
-        "cargo:rustc-link-search={}",
-        cyclonedds_c.join("lib").display()
-    );
-    bindgen = bindgen.clang_arg(format!("-I{}", cyclonedds_c.join("include").display()));
 
     // Prepare the bindings.
     bindgen
