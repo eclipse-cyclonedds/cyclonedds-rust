@@ -39,11 +39,11 @@
     "cyclonedds-sources": {
       "flake": false,
       "locked": {
-        "lastModified": 1794232456,
-        "narHash": "sha256-7WfSAO12tKh33q71inmlQkaziiePVW4W+H9JRHZJJ1E=",
+        "lastModified": 1797355977,
+        "narHash": "sha256-oZdrjAY0JK6xKgoKtZD1z4mrWy0EnFFxJSIpGIpyfYE=",
         "owner": "eclipse-cyclonedds",
         "repo": "cyclonedds",
-        "rev": "179ae6fe82c9954c73aa5e31bd28f994a853dcf1",
+        "rev": "d8591faafdb5dcafb497041705778e3031ab749b",
         "type": "github"
       },
       "original": {
