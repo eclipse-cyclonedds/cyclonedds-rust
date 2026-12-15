@@ -179,7 +179,7 @@ dependencies = [
 
 [[package]]
 name = "eclipse-cyclonedds"
-version = "11.1.0"
+version = "11.1.1"
 dependencies = [
  "bitflags",
  "byteorder",
@@ -194,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "eclipse-cyclonedds-macros"
-version = "11.1.0"
+version = "11.1.1"
 dependencies = [
  "darling",
  "proc-macro2",
@@ -205,7 +205,7 @@ dependencies = [
 
 [[package]]
 name = "eclipse-cyclonedds-sys"
-version = "11.1.0"
+version = "11.1.1"
 dependencies = [
  "bindgen",
  "cmake",
