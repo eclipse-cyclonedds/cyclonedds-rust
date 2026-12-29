@@ -98,8 +98,12 @@ pub fn ddsi_serdata_ref(serdata: &mut cyclonedds_sys::ddsi_serdata) {
 
 /// Decrement the reference count of a serdata. This is primarily used by the
 /// [`Serdata`][`crate::internal::serdata::Serdata`] wrapper.
+///
+/// # Safety
+/// `serdata` must be a valid pointer. If this was the last reference then the
+/// serdata is freed, so there must not be any Rust reference to it.
 #[inline]
-pub fn ddsi_serdata_unref(serdata: &mut cyclonedds_sys::ddsi_serdata) {
+pub unsafe fn ddsi_serdata_unref(serdata: *mut cyclonedds_sys::ddsi_serdata) {
     unsafe { cyclonedds_sys::ddsi_serdata_unref(serdata) };
 }
 
@@ -760,7 +764,7 @@ where
     let buffer = unsafe { &mut *(arg.cast::<Vec<crate::sample::SampleOrKey<T>>>()) };
 
     let info = unsafe { &*info };
-    let serdata = unsafe { &mut *(serdata.cast::<crate::internal::serdata::Serdata<T>>()) };
+    let serdata = unsafe { &*serdata.cast::<crate::internal::serdata::Serdata<T>>() };
 
     let valid_data = info.valid_data;
     let info: crate::sample::Info = info.into();

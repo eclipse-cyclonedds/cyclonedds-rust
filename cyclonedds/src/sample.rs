@@ -23,11 +23,11 @@ where
 {
     Sample {
         sample: Box<T>,
-        materialized_key: std::cell::OnceCell<Box<T::Key>>,
+        materialized_key: std::sync::OnceLock<Box<T::Key>>,
     },
     Key {
         key: Box<T::Key>,
-        materialized_sample: std::cell::OnceCell<Box<T>>,
+        materialized_sample: std::sync::OnceLock<Box<T>>,
     },
 }
 
@@ -46,14 +46,14 @@ where
     pub const fn from_boxed_sample(sample: Box<T>) -> Self {
         Self::Sample {
             sample,
-            materialized_key: std::cell::OnceCell::new(),
+            materialized_key: std::sync::OnceLock::new(),
         }
     }
 
     pub const fn from_boxed_key(key: Box<T::Key>) -> Self {
         Self::Key {
             key,
-            materialized_sample: std::cell::OnceCell::new(),
+            materialized_sample: std::sync::OnceLock::new(),
         }
     }
 

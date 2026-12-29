@@ -49,14 +49,14 @@ where
     let mut sertype = Box::new(Sertype::<T>::new(c"Type", true));
     let serdata = Serdata::new(&sertype, SampleOrKey::new_key(sample.as_key()));
     let mut key_hash = cyclonedds_sys::ddsi_keyhash { value: [0xff; 16] };
-    unsafe { get_keyhash::<T>(&raw const serdata.inner, &raw mut key_hash, false) };
+    unsafe { get_keyhash::<T>(serdata.inner.get(), &raw mut key_hash, false) };
     assert_eq!(key_hash.value, KeyHash::from_data(data, is_md5).unwrap().0);
 
     let restored = unsafe { from_keyhash::<T>(sertype.inner.get(), &raw const key_hash) };
     assert_eq!(restored.is_null(), is_md5);
     if !is_md5 {
         let restored = unsafe { Box::from_raw(restored.cast::<Serdata<T>>()) };
-        assert!(unsafe { eqkey::<T>(&raw const restored.inner, &raw const serdata.inner) });
+        assert!(unsafe { eqkey::<T>(restored.inner.get(), serdata.inner.get()) });
     }
 
     drop(serdata);
@@ -140,7 +140,7 @@ fn incorrect_bounds_result_in_md5() {
     let sample = SampleOrKey::new_sample(Undescribed::default());
     let serdata = Serdata::new(&sertype, sample);
     let mut key_hash = cyclonedds_sys::ddsi_keyhash { value: [0xff; 16] };
-    unsafe { get_keyhash::<Undescribed>(&raw const serdata.inner, &raw mut key_hash, false) };
+    unsafe { get_keyhash::<Undescribed>(serdata.inner.get(), &raw mut key_hash, false) };
     assert_eq!(
         key_hash.value,
         KeyHash::from_data(&[0; 20], true).unwrap().0

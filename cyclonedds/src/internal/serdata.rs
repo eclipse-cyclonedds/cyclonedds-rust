@@ -1,6 +1,9 @@
 //! The [`Serdata`] represents the extension point for language-bindings to
 //! interact with serialized sample data in Cyclone.
 
+use std::cell::UnsafeCell;
+use std::sync::{Arc, OnceLock};
+
 use crate::internal::ffi;
 use crate::internal::sertype::Sertype;
 use crate::internal::traits::{CdrHeader, Hash32};
@@ -22,6 +25,30 @@ impl From<cdr_encoding::Error> for SerializationError {
     }
 }
 
+/// The maximum number of bytes after the end of a serialized sample that Cyclone
+/// DDS can request, because it rounds the size of fragments up to a multiple of
+/// 4.
+pub(crate) const MAX_PADDING: usize = 3;
+
+/// A serialized sample that is followed by [`MAX_PADDING`] zeros.
+#[derive(Debug)]
+struct SerializedSample {
+    padded: Vec<u8>,
+}
+
+impl SerializedSample {
+    fn new(mut data: Vec<u8>) -> Self {
+        data.resize(data.len() + MAX_PADDING, 0);
+        Self { padded: data }
+    }
+
+    /// The serialized sample without the padding.
+    fn data(&self) -> &[u8] {
+        let length = self.padded.len().saturating_sub(MAX_PADDING);
+        self.padded.get(..length).unwrap_or_default()
+    }
+}
+
 /// The extension point for wrapping [`cyclonedds_sys::ddsi_serdata`].
 #[repr(C)]
 #[derive(Debug)]
@@ -29,9 +56,15 @@ pub struct Serdata<T>
 where
     T: crate::Topicable,
 {
-    pub(crate) inner: cyclonedds_sys::ddsi_serdata,
-    pub(crate) serialized_sample: std::cell::OnceCell<Vec<u8>>,
-    pub(crate) sample: std::sync::Arc<SampleOrKey<T>>,
+    /// The part that is shared with Cyclone DDS.
+    ///
+    /// Other threads can change the reference count at any time, even while
+    /// there is a shared reference to the [`Serdata`]. So this requires an
+    /// [`UnsafeCell`], and there must not be any reference to its contents
+    /// unless the [`Serdata`] is not shared.
+    pub(crate) inner: UnsafeCell<cyclonedds_sys::ddsi_serdata>,
+    serialized_sample: OnceLock<SerializedSample>,
+    pub(crate) sample: Arc<SampleOrKey<T>>,
 }
 
 impl<T> Serdata<T>
@@ -50,25 +83,24 @@ where
         inner.hash = sample.key().hash32();
 
         Self {
-            inner,
-            sample: std::sync::Arc::new(sample),
-            serialized_sample: std::cell::OnceCell::new(),
+            inner: inner.into(),
+            sample: Arc::new(sample),
+            serialized_sample: OnceLock::new(),
         }
     }
 
     /// Get a reference to the sample stored by the [`Serdata`].
-    pub fn sample(&mut self) -> &T {
+    pub fn sample(&self) -> &T {
         self.sample.as_ref().sample()
     }
 
-    pub fn key(&mut self) -> &T::Key {
+    pub fn key(&self) -> &T::Key {
         self.sample.as_ref().key()
     }
 
     /// Serializes the sample including the encapsulation header.
-    fn serialize(&self, capacity: usize) -> Result<Vec<u8>, SerializationError> {
-        let mut serialized = Vec::with_capacity(capacity);
-        serialized.extend(&byteorder::NativeEndian::cdr_header());
+    fn serialize(&self) -> Result<Vec<u8>, SerializationError> {
+        let mut serialized: Vec<_> = byteorder::NativeEndian::cdr_header().into_iter().collect();
         match self.sample.as_ref() {
             SampleOrKey::Sample { sample, .. } => {
                 cdr_encoding::to_writer::<_, byteorder::NativeEndian, _>(&mut serialized, sample)
@@ -81,31 +113,38 @@ where
         Ok(serialized)
     }
 
-    pub fn serialized(&mut self) -> Result<&[u8], SerializationError> {
-        self.serialized_with_size_hint(0)
+    /// The serialized sample including the encapsulation header.
+    ///
+    /// Cyclone DDS refers to the result while other threads use the [`Serdata`],
+    /// so it is never modified after it was created.
+    fn serialized_sample(&self) -> Result<&SerializedSample, SerializationError> {
+        // TODO: swap this out for `get_or_try_init()` when that is available.
+        if let Some(serialized) = self.serialized_sample.get() {
+            return Ok(serialized);
+        }
+        // Another thread may do the same at the same time. All of them use the
+        // result of the first one.
+        let serialized = SerializedSample::new(self.serialize()?);
+        Ok(self.serialized_sample.get_or_init(|| serialized))
     }
 
-    pub fn serialized_with_size_hint(&mut self, size: usize) -> Result<&[u8], SerializationError> {
-        // Do not modify the serialized sample unless it is necessary because Cyclone
-        // DDS may still refer to it.
-        let is_complete = self
-            .serialized_sample
-            .get()
-            .is_some_and(|serialized| serialized.len() >= size);
-        if !is_complete {
-            // NOTE: `get_or_init()` can't be used because the serialization can fail.
-            //
-            // TODO: swap this out for `get_or_try_init()` when that is available.
-            let mut serialized = match self.serialized_sample.take() {
-                Some(serialized) => serialized,
-                None => self.serialize(size)?,
-            };
-            if serialized.len() < size {
-                serialized.resize(size, 0);
-            }
-            self.serialized_sample = serialized.into();
-        }
-        Ok(self.serialized_sample.get_or_init(Vec::new))
+    /// The serialized sample including the encapsulation header.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the sample can't be serialized.
+    pub fn serialized(&self) -> Result<&[u8], SerializationError> {
+        self.serialized_sample().map(SerializedSample::data)
+    }
+
+    /// Returns a part of the serialized sample, which can include up to
+    /// [`MAX_PADDING`] bytes after its end.
+    ///
+    /// Returns [`None`] if it is out of range or if the sample can't be
+    /// serialized.
+    pub(crate) fn fragment(&self, offset: usize, size: usize) -> Option<&[u8]> {
+        let end = offset.checked_add(size)?;
+        self.serialized_sample().ok()?.padded.get(offset..end)
     }
 
     /// Get the kind associated with this serdata.
@@ -185,42 +224,28 @@ mod tests {
         let _ = Kind::try_from(cyclonedds_sys::ddsi_serdata_kind_SDK_EMPTY);
     }
 
+    /// The buffer must neither move nor change its size while Cyclone DDS refers
+    /// to it.
     #[test]
-    fn test_serdata_request_initial_serialization_with_size() {
+    fn test_fragments_do_not_modify_the_serialized_sample() {
         use crate::Topicable;
+        use crate::tests::topic::Data;
 
-        let type_name =
-            std::ffi::CString::new(crate::tests::topic::Data::dds_type_name().as_ref()).unwrap();
-        let topic_has_key = crate::tests::topic::Data::IS_KEYED;
-        let mut sertype = Box::new(Sertype::new(&type_name, topic_has_key));
-        let sample = crate::sample::SampleOrKeyInner::<crate::tests::topic::Data>::new_sample(
-            crate::tests::topic::Data::default(),
-        );
-        let key = crate::sample::SampleOrKeyInner::<crate::tests::topic::Data>::new_key(
-            Default::default(),
-        );
+        let mut sertype = Box::new(Sertype::<Data>::new(c"Data", Data::IS_KEYED));
+        let serdata = Serdata::new(&sertype, SampleOrKey::new_sample(Data::default()));
 
-        let mut sample_serdata = Serdata::new(&sertype, sample);
-        let mut key_serdata = Serdata::new(&sertype, key);
+        let start = serdata.serialized().unwrap().as_ptr();
+        let length = serdata.serialized().unwrap().len();
+        for padding in 0..=MAX_PADDING {
+            let fragment = serdata.fragment(0, length + padding).unwrap();
+            assert_eq!(fragment.as_ptr(), start);
+            assert!(fragment.iter().skip(length).all(|byte| *byte == 0));
+        }
+        assert_eq!(serdata.fragment(1, length + MAX_PADDING), None);
+        assert_eq!(serdata.fragment(usize::MAX, 1), None);
+        assert_eq!(serdata.serialized().unwrap().len(), length);
 
-        let serialized_01: Vec<_> = sample_serdata
-            .serialized_with_size_hint(20)
-            .unwrap()
-            .to_vec();
-        assert_eq!(serialized_01.len(), 20);
-        let serialized_02: Vec<_> = sample_serdata
-            .serialized_with_size_hint(20)
-            .unwrap()
-            .to_vec();
-        assert_eq!(serialized_02.len(), 20);
-        assert_eq!(serialized_01, serialized_02);
-
-        let serialized_01: Vec<_> = key_serdata.serialized_with_size_hint(20).unwrap().to_vec();
-        assert_eq!(serialized_01.len(), 20);
-        let serialized_02: Vec<_> = key_serdata.serialized_with_size_hint(20).unwrap().to_vec();
-        assert_eq!(serialized_02.len(), 20);
-        assert_eq!(serialized_01, serialized_02);
-
+        drop(serdata);
         ffi::ddsi_sertype_unref(sertype.inner.get_mut());
         let _ = Box::into_raw(sertype);
     }

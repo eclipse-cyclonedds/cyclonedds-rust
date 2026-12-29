@@ -51,7 +51,7 @@ pub unsafe extern "C" fn get_size<T>(serdata: *const cyclonedds_sys::ddsi_serdat
 where
     T: crate::Topicable,
 {
-    let serdata = unsafe { &mut *(serdata as *mut Serdata<T>) };
+    let serdata = unsafe { &*serdata.cast::<Serdata<T>>() };
 
     u32::try_from(
         serdata
@@ -334,7 +334,7 @@ where
     };
 
     let sertype = unsafe { &*sertype.cast::<Sertype<T>>() };
-    let mut serdata = Box::new(Serdata::new(sertype, sample));
+    let serdata = Box::new(Serdata::new(sertype, sample));
     match serdata.serialized() {
         Ok(_) => Box::into_raw(serdata).cast(),
         Err(error) => {
@@ -379,14 +379,8 @@ pub unsafe extern "C" fn to_ser_ref<T>(
 where
     T: crate::Topicable,
 {
-    let serdata = unsafe { &mut *(serdata as *mut Serdata<T>) };
+    let serdata = unsafe { &*serdata.cast::<Serdata<T>>() };
     let container = unsafe { &mut *container };
-
-    // Size is the size of the fragment so the total serialized data is
-    // at least offset + size.
-    let Some(end) = offset.checked_add(size) else {
-        return std::ptr::null_mut();
-    };
 
     // NOTE: on Windows, converting the fragment length to `ddsrt_iov_len_t`
     // can fail, so the closure must return an `Option` and use `and_then`.
@@ -394,24 +388,18 @@ where
     // `map` and triggering the `clippy::bind_instead_of_map` warning.
     #[allow(clippy::bind_instead_of_map)]
     serdata
-        .serialized_with_size_hint(end)
-        .ok()
-        .and_then(|serialized| {
-            // SAFETY: checked_add guarantees offset <= end, and the size hint
-            // pads the serialized buffer to at least end bytes.
-            let slice = serialized
-                .get(offset..end)
-                .expect("serialized buffer must contain the requested fragment");
-            container.iov_base = slice.as_ptr() as *mut _;
+        .fragment(offset, size)
+        .and_then(|fragment| {
+            container.iov_base = fragment.as_ptr() as *mut _;
 
-            let iov_len = slice.len();
+            let iov_len = fragment.len();
             // `ddsrt_iov_len_t` is a `usize` for every platform except Windows.
             #[cfg(target_os = "windows")]
             let iov_len = cyclonedds_sys::ddsrt_iov_len_t::try_from(iov_len).ok()?;
             container.iov_len = iov_len;
             Some(())
         })
-        .map_or_default(|()| unsafe { cyclonedds_sys::ddsi_serdata_ref(&raw const serdata.inner) })
+        .map_or_default(|()| unsafe { cyclonedds_sys::ddsi_serdata_ref(serdata.inner.get()) })
 }
 
 /// Relinquish the reference handed out by [`to_ser_ref`].
@@ -420,15 +408,18 @@ where
 ///
 /// ## Safety
 /// - `serdata`  must be a non-null pointer to a fully-initialized [`Serdata`].
+#[expect(
+    clippy::extra_unused_type_parameters,
+    reason = "consistent with the other operations"
+)]
 pub unsafe extern "C" fn to_ser_unref<T>(
     serdata: *mut cyclonedds_sys::ddsi_serdata,
     _: *const cyclonedds_sys::ddsrt_iovec_t,
 ) where
     T: crate::Topicable,
 {
-    let serdata = unsafe { &mut *(serdata.cast::<Serdata<T>>()) };
-
-    crate::internal::ffi::ddsi_serdata_unref(&mut serdata.inner);
+    // This may free the `Serdata`, so there must not be any reference to it.
+    unsafe { crate::internal::ffi::ddsi_serdata_unref(serdata) };
 }
 
 /// Copies a (deserialized) sample from a [`Serdata`] into a provided `sample`
@@ -451,7 +442,7 @@ where
     if sample.is_null() {
         false
     } else {
-        let serdata = unsafe { &mut *(serdata as *mut Serdata<T>) };
+        let serdata = unsafe { &*serdata.cast::<Serdata<T>>() };
 
         let sample = sample.cast::<InternalSample<'_, T>>();
         match serdata.kind() {
@@ -483,15 +474,15 @@ pub unsafe extern "C" fn to_untyped<T>(
 where
     T: crate::Topicable,
 {
-    let serdata = unsafe { &mut *(serdata as *mut Serdata<T>) };
+    let serdata = unsafe { &*serdata.cast::<Serdata<T>>() };
 
-    let sertype = unsafe { &*serdata.inner.type_.cast::<Sertype<T>>() };
+    let sertype = unsafe { &*(*serdata.inner.get()).type_.cast::<Sertype<T>>() };
 
     let mut untyped_serdata = Box::new(Serdata::new(
         sertype,
         SampleOrKey::new_key(serdata.sample.as_ref().key().clone()),
     ));
-    untyped_serdata.inner.type_ = std::ptr::null_mut();
+    untyped_serdata.inner.get_mut().type_ = std::ptr::null_mut();
 
     Box::into_raw(untyped_serdata).cast()
 }
@@ -511,7 +502,7 @@ where
     if sample.is_null() {
         false
     } else {
-        let serdata = unsafe { &mut *(serdata as *mut Serdata<T>) };
+        let serdata = unsafe { &*serdata.cast::<Serdata<T>>() };
 
         let sample = sample.cast::<InternalSample<'_, T>>();
         match serdata.kind() {
@@ -567,7 +558,7 @@ pub unsafe extern "C" fn print<T>(
 where
     T: crate::Topicable,
 {
-    let serdata = unsafe { &mut *(serdata as *mut Serdata<T>) };
+    let serdata = unsafe { &*serdata.cast::<Serdata<T>>() };
 
     let buffer = unsafe { std::slice::from_raw_parts_mut(buffer.cast(), length) };
     let mut cursor = std::io::Cursor::new(&mut *buffer);
