@@ -173,7 +173,8 @@ impl DynamicType {
             name: name.as_ptr(),
             id,
             type_: ty,
-            index: cyclonedds_sys::DDS_DYNAMIC_MEMBER_INDEX_END,
+            // DDS_DYNAMIC_MEMBER_INDEX_END is UINT32_MAX, which bindgen can omit on Windows.
+            index: u32::MAX,
             num_labels: u32::try_from(labels.len()).map_err(|_error| Error::BadParameter)?,
             labels: labels.as_mut_ptr(),
             default_label: is_default,
