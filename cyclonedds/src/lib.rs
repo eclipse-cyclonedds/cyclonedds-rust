@@ -146,6 +146,11 @@
 //! # Ok::<_, cyclonedds::Error>(())
 //! ```
 //!
+//! Topic types can optionally be described to the DDS type system, which enables
+//! the XCDR2 data representation and type evolution. Types that are nested in
+//! such a topic type derive [`XType`](cyclonedds_macros::XType). See [`xtypes`]
+//! for the details.
+//!
 //! For further reading, see the [Cyclone DDS
 //! documentation](https://cyclonedds.io), the [OMG DDS
 //! specification](https://www.omg.org/spec/DDS/), and the
@@ -197,8 +202,9 @@ mod topic;
 mod topicable;
 mod waitset;
 mod writer;
+pub mod xtypes;
 
-pub use cyclonedds_macros::Topicable;
+pub use cyclonedds_macros::{Topicable, XType};
 pub use domain::Domain;
 pub use duration::Duration;
 pub use error::{Error, Result};
@@ -220,6 +226,7 @@ pub use topic::Topic;
 pub use topicable::{Key, Topicable};
 pub use waitset::WaitSet;
 pub use writer::Writer;
+pub use xtypes::XType;
 
 pub mod builder {
     //! Builder types for constructing DDS entities with custom `QoS` and

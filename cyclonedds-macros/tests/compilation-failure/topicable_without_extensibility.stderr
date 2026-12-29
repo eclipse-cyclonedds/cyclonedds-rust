@@ -1,0 +1,17 @@
+error: attributes for the type system require `#[dds(extensibility = "...")]` on the topic type, which can change how samples are serialized
+ --> tests/compilation-failure/topicable_without_extensibility.rs:5:8
+  |
+5 | struct AutoId {
+  |        ^^^^^^
+
+error: attributes for the type system require `#[dds(extensibility = "...")]` on the topic type, which can change how samples are serialized
+  --> tests/compilation-failure/topicable_without_extensibility.rs:12:5
+   |
+12 |     x: i32,
+   |     ^
+
+error: attributes for the type system require `#[dds(extensibility = "...")]` on the topic type, which can change how samples are serialized
+  --> tests/compilation-failure/topicable_without_extensibility.rs:15:5
+   |
+15 |     z: String,
+   |     ^

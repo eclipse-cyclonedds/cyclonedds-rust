@@ -20,7 +20,7 @@
 pub mod codec_error;
 pub mod ffi;
 pub mod key_hash;
-mod plain_cdr2;
+pub(crate) mod plain_cdr2;
 pub mod serdata;
 pub mod sertype;
 pub mod traits;

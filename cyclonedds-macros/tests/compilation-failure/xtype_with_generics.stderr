@@ -1,0 +1,11 @@
+error: types with generic parameters are not supported
+ --> tests/compilation-failure/xtype_with_generics.rs:4:15
+  |
+4 | struct Generic<T> {
+  |               ^^^
+
+error: types with generic parameters are not supported
+ --> tests/compilation-failure/xtype_with_generics.rs:9:16
+  |
+9 | struct Lifetime<'a> {
+  |                ^^^^

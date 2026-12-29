@@ -1,0 +1,49 @@
+error: Unsupported shape `named fields`. Expected one unnamed field or no fields.
+ --> tests/compilation-failure/xtype_unions.rs:4:10
+  |
+4 | #[derive(XType)]
+  |          ^^^^^
+  |
+  = note: this error originates in the derive macro `XType` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: `mutable` is not supported for enums with data
+  --> tests/compilation-failure/xtype_unions.rs:11:6
+   |
+11 | enum Mutable {
+   |      ^^^^^^^
+
+error: `bit_bound` is not supported for enums with data
+  --> tests/compilation-failure/xtype_unions.rs:17:6
+   |
+17 | enum BitBound {
+   |      ^^^^^^^^
+
+error: `id`, `octet`, `char8` and `bound` are not supported for variants without data
+  --> tests/compilation-failure/xtype_unions.rs:25:5
+   |
+25 |     Unit,
+   |     ^^^^
+
+error: the serde attribute `untagged` is not supported by this derive macro
+  --> tests/compilation-failure/xtype_unions.rs:29:9
+   |
+29 | #[serde(untagged)]
+   |         ^^^^^^^^
+
+error: the serde attribute `serialize_with` is not supported by this derive macro
+  --> tests/compilation-failure/xtype_unions.rs:36:21
+   |
+36 |     Variant(#[serde(serialize_with = "Serialize::serialize")] i32),
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: the serde attribute `skip` is not supported by this derive macro
+  --> tests/compilation-failure/xtype_unions.rs:41:21
+   |
+41 |     Variant(#[serde(skip)] i32),
+   |                     ^^^^
+
+error: Unknown field: `octet`
+  --> tests/compilation-failure/xtype_unions.rs:46:19
+   |
+46 |     Variant(#[dds(octet)] u8),
+   |                   ^^^^^
