@@ -171,6 +171,10 @@
 // Enable field-by-field deserialization for derived topic types.
 use serde_derive as _;
 
+// The derive macros refer to this crate by its name.
+#[cfg(test)]
+extern crate self as cyclonedds;
+
 pub mod cdr_bounds;
 mod domain;
 mod duration;

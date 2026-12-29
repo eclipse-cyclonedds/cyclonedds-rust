@@ -9,6 +9,9 @@ mod listener;
 pub mod serdata_ops;
 pub mod sertype_ops;
 
+#[cfg(test)]
+mod key_hash_tests;
+
 pub use listener::{
     Listener, dds_create_listener, dds_delete_listener, dds_listener_set_data_available,
     dds_listener_set_data_on_readers, dds_listener_set_inconsistent_topic,

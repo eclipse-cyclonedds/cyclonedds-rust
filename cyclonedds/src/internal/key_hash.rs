@@ -1,38 +1,39 @@
 use md5::Digest;
 
 use crate::cdr_bounds::{CdrBounds, CdrSize};
+use crate::internal::plain_cdr2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyHash(pub(crate) [u8; 16]);
 
 impl KeyHash {
-    pub fn from_key<T>(key: &T::Key, force_md5: bool) -> Option<KeyHash>
+    /// Computes the key hash of a key whose type has no description.
+    pub(crate) fn from_key<T>(key: &T::Key, force_md5: bool) -> Option<Self>
     where
         T: crate::Topicable,
     {
-        cdr_encoding::to_vec::<_, byteorder::BigEndian>(&key)
+        let use_md5 = force_md5
+            || T::FORCE_MD5_KEYHASH
+            || T::Key::max_serialized_cdr_size() > CdrSize::Bounded(16);
+        plain_cdr2::to_vec(key)
             .ok()
-            .and_then(|mut serialized| {
-                let max_possible_serialized_size = T::Key::max_serialized_cdr_size();
+            .and_then(|data| Self::from_data(&data, use_md5))
+    }
 
-                let key_hash = if force_md5 || max_possible_serialized_size > CdrSize::Bounded(16) {
-                    // The key hash should be computed via MD5.
-                    let mut hasher = md5::Md5::new();
-                    hasher.update(serialized);
-                    let hash = hasher.finalize();
-                    hash.into()
-                } else {
-                    // The CDR serialized form fits and can be used as the key hash but
-                    // it must be padded to 16 bytes and those padding bytes must be zeroed.
-                    serialized.resize(16.max(serialized.len()), 0);
-                    // This should only fail if `max_serialized_cdr_size()` is incorrect, e.g. it
-                    // reports a maximum size of 16 bytes or less while the serialized key is
-                    // actually larger than 16 bytes.
-                    serialized.try_into().ok()?
-                };
-
-                Some(KeyHash(key_hash))
-            })
+    /// Creates the key hash from a key in the big-endian XCDR2 encoding.
+    ///
+    /// Returns [`None`] if the key does not fit even though it is not supposed
+    /// to be hashed. This only happens if `max_serialized_cdr_size()` is
+    /// incorrect.
+    pub(crate) fn from_data(data: &[u8], use_md5: bool) -> Option<Self> {
+        if use_md5 {
+            Some(Self(md5::Md5::digest(data).into()))
+        } else {
+            // The remaining bytes must be zeroed.
+            let mut key_hash = [0; 16];
+            key_hash.get_mut(..data.len())?.copy_from_slice(data);
+            Some(Self(key_hash))
+        }
     }
 }
 

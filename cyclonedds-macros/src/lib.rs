@@ -41,10 +41,10 @@ fn key_module(
         let t = &f.ty;
         quote! { pub #n: #t }
     });
-    let key_size_sum = keys.iter().map(|f| {
+    let append_keys = keys.iter().map(|f| {
         let t = &f.ty;
         quote! {
-            <#t as ::cyclonedds::cdr_bounds::CdrBounds>::max_serialized_cdr_size()
+            let size = <#t as ::cyclonedds::cdr_bounds::CdrBounds>::append_to(size);
         }
     });
     let key_alignment_max = keys.iter().map(|f| {
@@ -78,7 +78,15 @@ fn key_module(
 
             impl ::cyclonedds::cdr_bounds::CdrBounds for Key {
                 fn max_serialized_cdr_size() -> ::cyclonedds::cdr_bounds::CdrSize {
-                    #(#key_size_sum)+*
+                    <Self as ::cyclonedds::cdr_bounds::CdrBounds>::append_to(
+                        ::cyclonedds::cdr_bounds::CdrSize::Bounded(0),
+                    )
+                }
+                fn append_to(
+                    size: ::cyclonedds::cdr_bounds::CdrSize,
+                ) -> ::cyclonedds::cdr_bounds::CdrSize {
+                    #(#append_keys)*
+                    size
                 }
                 fn alignment() -> usize {
                     0 #(.max(#key_alignment_max))*

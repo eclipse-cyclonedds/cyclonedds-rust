@@ -6,6 +6,7 @@ use std::io::Write;
 use crate::cdr_bounds::{CdrBounds, CdrSize};
 use crate::internal::ffi::InternalSample;
 use crate::internal::key_hash::KeyHash;
+use crate::internal::plain_cdr2;
 use crate::internal::serdata::Serdata;
 use crate::internal::sertype::Sertype;
 use crate::sample::SampleOrKeyInner as SampleOrKey;
@@ -61,10 +62,11 @@ where
     .expect("serialized data out of bounds")
 }
 
-fn deserialize_boxed<'de, T, BO>(bytes: &'de [u8]) -> Result<Box<T>, cdr_encoding::Error>
+/// Deserializes a value directly into a [`Box`].
+fn deserialize_boxed<'de, T, D>(deserializer: D) -> Result<Box<T>, D::Error>
 where
     T: serde::Deserialize<'de> + Default,
-    BO: byteorder::ByteOrder,
+    D: serde::Deserializer<'de>,
 {
     // NOTE: `extern "C"` tells the caller that this function cannot unwind,
     // even when `T::default()` is compiled in another codegen unit. Keeping
@@ -75,9 +77,17 @@ where
     }
 
     let mut value = Box::write(Box::new_uninit(), default_value::<T>());
-    let mut decoder = cdr_encoding::CdrDeserializer::<BO>::new(bytes);
-    T::deserialize_in_place(&mut decoder, &mut value)?;
+    T::deserialize_in_place(deserializer, &mut value)?;
     Ok(value)
+}
+
+fn deserialize_cdr<'de, T, BO>(bytes: &'de [u8]) -> Result<Box<T>, cdr_encoding::Error>
+where
+    T: serde::Deserialize<'de> + Default,
+    BO: byteorder::ByteOrder,
+{
+    let mut decoder = cdr_encoding::CdrDeserializer::<BO>::new(bytes);
+    deserialize_boxed(&mut decoder)
 }
 
 pub(crate) fn from_ser_buffer<T>(
@@ -94,10 +104,10 @@ where
     ) -> Result<SampleOrKey<T>, cdr_encoding::Error> {
         match kind {
             crate::internal::serdata::Kind::Key => {
-                deserialize_boxed::<T::Key, BO>(bytes).map(SampleOrKey::from_boxed_key)
+                deserialize_cdr::<T::Key, BO>(bytes).map(SampleOrKey::from_boxed_key)
             }
             crate::internal::serdata::Kind::Data => {
-                deserialize_boxed::<T, BO>(bytes).map(SampleOrKey::from_boxed_sample)
+                deserialize_cdr::<T, BO>(bytes).map(SampleOrKey::from_boxed_sample)
             }
         }
     }
@@ -262,10 +272,10 @@ where
         // The key hash is based on MD5 and so can't be reconstructed into a key.
         std::ptr::null_mut()
     } else {
-        // The key hash is just the big-endian CDR serialized form of the key.
-        deserialize_boxed::<T::Key, byteorder::BigEndian>(&keyhash.value).map_or(
+        // The key hash is just the big-endian XCDR2 serialized form of the key.
+        deserialize_boxed(&mut plain_cdr2::Deserializer::new(&keyhash.value)).map_or(
             std::ptr::null_mut(),
-            |key| {
+            |key: Box<T::Key>| {
                 let serdata = Box::new(Serdata::new(sertype, SampleOrKey::from_boxed_key(key)));
                 Box::into_raw(serdata).cast()
             },
@@ -595,8 +605,13 @@ pub unsafe extern "C" fn get_keyhash<T>(
     let serdata = unsafe { &mut *(serdata as *mut Serdata<T>) };
     let keyhash = unsafe { &mut *keyhash };
 
-    KeyHash::from_key::<T>(serdata.key(), force_md5)
-        .inspect(|serdata_keyhash| keyhash.value.copy_from_slice(&serdata_keyhash.0));
+    // Cyclone DDS expects that the key hash is always set, so use MD5 if the key
+    // does not fit because the implementation of `CdrBounds` is incorrect.
+    let result = KeyHash::from_key::<T>(serdata.key(), force_md5)
+        .or_else(|| KeyHash::from_key::<T>(serdata.key(), true));
+    if let Some(KeyHash(value)) = result {
+        keyhash.value = value;
+    }
 }
 
 /// TODO Unimplemented.
