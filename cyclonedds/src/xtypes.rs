@@ -13,8 +13,7 @@
 //! Topic types are not described by default. Use `#[dds(extensibility = "...")]`
 //! when deriving [`Topicable`](macro@crate::Topicable), which is required for any
 //! of the other attributes for the type system. Types that are nested in such a
-//! topic type derive [`XType`](macro@crate::XType) instead. If they are used in the
-//! key they also need [`CdrBounds`](macro@crate::cdr_bounds::CdrBounds).
+//! topic type derive [`XType`](macro@crate::XType) instead.
 //!
 //! # Examples
 //!

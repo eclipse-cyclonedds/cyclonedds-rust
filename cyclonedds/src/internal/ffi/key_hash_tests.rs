@@ -35,7 +35,7 @@ struct Example2 {
     y: i32,
 }
 
-#[derive(XType, CdrBounds, Serialize, Deserialize, Clone, Debug, Default, PartialEq, Hash)]
+#[derive(XType, Serialize, Deserialize, Clone, Debug, Default, PartialEq, Hash)]
 #[dds(extensibility = "mutable")]
 struct Nested {
     #[dds(key)]
@@ -304,7 +304,7 @@ fn test_bounds_determine_whether_md5_is_used() {
     );
 }
 
-#[derive(XType, CdrBounds, Serialize, Deserialize, Clone, Debug, PartialEq, Hash)]
+#[derive(XType, Serialize, Deserialize, Clone, Debug, PartialEq, Hash)]
 #[dds(extensibility = "appendable")]
 enum Choice {
     #[dds(case = 3)]

@@ -247,8 +247,9 @@ be compatible.
 > topic type. The serialized form can change, and applications that use the
 > previous one could otherwise match without being able to exchange samples.
 
-Nested types that are part of a key also have to implement `CdrBounds`, which can
-be derived with `#[derive(cyclonedds::cdr_bounds::CdrBounds)]`.
+Topic types without a description require that nested types in their key implement
+`CdrBounds`, which can be derived with
+`#[derive(cyclonedds::cdr_bounds::CdrBounds)]`.
 
 See the documentation of the [`xtypes`][docs-xtypes] module for how Rust types
 correspond to IDL, and of the [`XType`][docs-xtype] derive macro for the available

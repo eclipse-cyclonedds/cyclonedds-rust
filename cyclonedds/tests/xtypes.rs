@@ -423,6 +423,64 @@ fn test_topics_can_be_created_repeatedly() -> dds::Result<()> {
     Ok(())
 }
 
+/// An enum with a single variant is serialized although its size in Rust is
+/// zero.
+#[test]
+fn test_keys_can_be_zero_sized() -> dds::Result<()> {
+    #[derive(XType, CdrBounds, Serialize, Deserialize, Clone, Debug, Default, PartialEq, Hash)]
+    enum Kind {
+        #[default]
+        Only,
+    }
+
+    #[derive(Topicable, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+    #[dds(extensibility = "final")]
+    struct Described {
+        #[dds(key)]
+        kind: Kind,
+        value: u32,
+    }
+
+    #[derive(Topicable, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+    struct Undescribed {
+        #[dds(key)]
+        kind: Kind,
+        value: u32,
+    }
+
+    fn check<T: Topicable + PartialEq>(sample: &T) -> dds::Result<()> {
+        assert_eq!(size_of::<T::Key>(), 0);
+
+        let domain = dds::Domain::new(common::domain::unique_id())?;
+        let participant = dds::Participant::new(&domain)?;
+        let topic = dds::Topic::<T>::new(&participant, "zero_sized_key")?;
+        let reader = dds::Reader::new(&topic)?;
+        let writer = dds::Writer::new(&topic)?;
+
+        writer.write(sample)?;
+        let samples = reader.take()?;
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].sample(), Some(sample));
+
+        writer.dispose(&sample.as_key())?;
+        let samples = reader.take()?;
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].key(), Some(&sample.as_key()));
+        Ok(())
+    }
+
+    const { assert!(Described::IS_KEYED) };
+    const { assert!(Undescribed::IS_KEYED) };
+    check(&Undescribed {
+        kind: Kind::Only,
+        value: 1,
+    })?;
+    check(&Described {
+        kind: Kind::Only,
+        value: 1,
+    })
+}
+
 #[test]
 fn test_invalid_descriptions_are_errors() -> dds::Result<()> {
     /// The description does not contain a key.
@@ -688,7 +746,7 @@ const fn cache() -> Cache {
     Cache(7)
 }
 
-#[derive(XType, CdrBounds, Serialize, Deserialize, Clone, Debug, PartialEq, Hash)]
+#[derive(XType, Serialize, Deserialize, Clone, Debug, PartialEq, Hash)]
 struct CachedId {
     id: u32,
     #[serde(skip, default = "cache")]
@@ -706,7 +764,7 @@ impl Default for CachedId {
 }
 
 /// The value of the skipped field is taken from the default of the struct.
-#[derive(XType, CdrBounds, Serialize, Deserialize, Clone, Debug, PartialEq, Hash)]
+#[derive(XType, Serialize, Deserialize, Clone, Debug, PartialEq, Hash)]
 #[serde(default)]
 struct CachedName {
     name: String,
@@ -819,7 +877,7 @@ fn test_instances_do_not_depend_on_default_values() {
     check_equivalent_keys(&sample, &sample.as_key());
 }
 
-#[derive(XType, CdrBounds, Serialize, Deserialize, Clone, Debug, PartialEq, Hash)]
+#[derive(XType, Serialize, Deserialize, Clone, Debug, PartialEq, Hash)]
 enum Ambiguous {
     #[dds(case = 1, case = 2)]
     Number(u32),

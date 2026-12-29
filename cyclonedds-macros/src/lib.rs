@@ -127,16 +127,29 @@ fn reject_generics_without_defaults(generics: &syn::Generics) -> syn::Result<()>
     }
 }
 
-fn key_struct(
-    ident: &syn::Ident,
+/// Generates the implementation of `CdrBounds` for the key.
+///
+/// The bounds of a key with a description are determined from the description.
+/// Do not require that the fields implement the trait in this case.
+fn key_bounds(
     key_type: &syn::Ident,
     keys: &[&Field],
+    is_described: bool,
 ) -> proc_macro2::TokenStream {
-    let key_field_defs = keys.iter().map(|f| {
-        let n = &f.ident;
-        let t = &f.ty;
-        quote! { pub #n: #t }
-    });
+    if is_described {
+        return quote! {
+            impl ::cyclonedds::cdr_bounds::CdrBounds for #key_type {
+                fn max_serialized_cdr_size() -> ::cyclonedds::cdr_bounds::CdrSize {
+                    ::cyclonedds::cdr_bounds::CdrSize::Unbounded
+                }
+                fn alignment() -> usize {
+                    // The largest alignment in XCDR2.
+                    4
+                }
+            }
+        };
+    }
+
     let append_keys = keys.iter().map(|f| {
         let t = &f.ty;
         quote! {
@@ -149,6 +162,38 @@ fn key_struct(
             <#t as ::cyclonedds::cdr_bounds::CdrBounds>::alignment()
         }
     });
+    quote! {
+        impl ::cyclonedds::cdr_bounds::CdrBounds for #key_type {
+            fn max_serialized_cdr_size() -> ::cyclonedds::cdr_bounds::CdrSize {
+                <Self as ::cyclonedds::cdr_bounds::CdrBounds>::append_to(
+                    ::cyclonedds::cdr_bounds::CdrSize::Bounded(0),
+                )
+            }
+            fn append_to(
+                size: ::cyclonedds::cdr_bounds::CdrSize,
+            ) -> ::cyclonedds::cdr_bounds::CdrSize {
+                #(#append_keys)*
+                size
+            }
+            fn alignment() -> usize {
+                0 #(.max(#key_alignment_max))*
+            }
+        }
+    }
+}
+
+fn key_struct(
+    ident: &syn::Ident,
+    key_type: &syn::Ident,
+    keys: &[&Field],
+    is_described: bool,
+) -> proc_macro2::TokenStream {
+    let key_field_defs = keys.iter().map(|f| {
+        let n = &f.ident;
+        let t = &f.ty;
+        quote! { pub #n: #t }
+    });
+    let key_bounds = key_bounds(key_type, keys, is_described);
 
     let key_name = format!("Key<{ident}>");
     let key_field_names = keys.iter().map(|f| &f.ident);
@@ -170,22 +215,7 @@ fn key_struct(
             }
         }
 
-        impl ::cyclonedds::cdr_bounds::CdrBounds for #key_type {
-            fn max_serialized_cdr_size() -> ::cyclonedds::cdr_bounds::CdrSize {
-                <Self as ::cyclonedds::cdr_bounds::CdrBounds>::append_to(
-                    ::cyclonedds::cdr_bounds::CdrSize::Bounded(0),
-                )
-            }
-            fn append_to(
-                size: ::cyclonedds::cdr_bounds::CdrSize,
-            ) -> ::cyclonedds::cdr_bounds::CdrSize {
-                #(#append_keys)*
-                size
-            }
-            fn alignment() -> usize {
-                0 #(.max(#key_alignment_max))*
-            }
-        }
+        #key_bounds
     }
 }
 
@@ -226,6 +256,7 @@ impl ToTokens for TopicableAttributes {
             .into_iter()
             .filter(|field| field.key)
             .collect::<Vec<_>>();
+        let is_keyed = !keys.is_empty();
 
         let (key_type, from_key, as_key) = if keys.is_empty() {
             (
@@ -249,7 +280,12 @@ impl ToTokens for TopicableAttributes {
                 let n = &f.ident;
                 quote! { #n: key.#n.clone() }
             });
-            tokens.extend(key_struct(ident, &key_type, &keys));
+            tokens.extend(key_struct(
+                ident,
+                &key_type,
+                &keys,
+                self.extensibility.is_some(),
+            ));
             (
                 quote!(#key_type),
                 quote! {
@@ -281,6 +317,10 @@ impl ToTokens for TopicableAttributes {
         tokens.extend(quote! {
             impl ::cyclonedds::Topicable for #ident {
                 type Key = #key_type;
+
+                // The size of the key does not determine this, because an enum with a
+                // single variant is serialized although its size is zero.
+                const IS_KEYED: bool = #is_keyed;
 
                 #from_key
 
@@ -400,8 +440,9 @@ pub fn derive_topicable(input: TokenStream) -> TokenStream {
 /// default value in received keys. If the topic type is not described then all of
 /// the fields belong to the key.
 ///
-/// Types that are used in a key also have to implement `CdrBounds`, which can be
-/// derived with [`CdrBounds`](macro@CdrBounds).
+/// Types that are used in the key of a topic type without a description have to
+/// implement `CdrBounds` instead, which can be derived with
+/// [`CdrBounds`](macro@CdrBounds).
 ///
 /// # Enums
 ///
@@ -472,6 +513,9 @@ pub fn derive_xtype(input: TokenStream) -> TokenStream {
 }
 
 /// Derives `CdrBounds` for types that are used in the key of a topic type.
+///
+/// This is only needed if the topic type has no description, i.e. if it does not
+/// use `#[dds(extensibility = "...")]`.
 ///
 /// This supports structs and enums that derive `Serialize`. All of the fields
 /// have to implement `CdrBounds` as well, except for those with `#[serde(skip)]`.

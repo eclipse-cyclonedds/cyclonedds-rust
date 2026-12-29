@@ -281,9 +281,7 @@ enum Small {
     Other = 5,
 }
 
-#[derive(
-    XType, CdrBounds, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Hash,
-)]
+#[derive(XType, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Hash)]
 #[dds(bit_bound = 16)]
 enum Medium {
     #[default]
@@ -530,9 +528,7 @@ fn test_optional_members_match_cyclonedds() {
 /// The extensibility of an enum does not affect how it is serialized.
 #[test]
 fn test_appendable_enums_match_cyclonedds() {
-    #[derive(
-        XType, CdrBounds, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Hash,
-    )]
+    #[derive(XType, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Hash)]
     #[dds(extensibility = "appendable", bit_bound = 16)]
     enum State {
         #[default]
@@ -654,7 +650,7 @@ fn test_keys_match_cyclonedds() {
     check(&[MutableStringKeyed::default(), MutableStringKeyed::example()]);
 }
 
-#[derive(XType, CdrBounds, Serialize, Deserialize, Clone, Debug, Default, PartialEq, Hash)]
+#[derive(XType, Serialize, Deserialize, Clone, Debug, Default, PartialEq, Hash)]
 #[dds(extensibility = "mutable")]
 struct KeyPart {
     #[dds(id = 5, key)]
@@ -980,7 +976,7 @@ fn test_missing_unions_require_a_default_variant() {
 /// must not prevent that instances are disposed.
 #[test]
 fn test_keys_can_contain_unions_without_a_default_variant() {
-    #[derive(XType, CdrBounds, Serialize, Deserialize, Clone, Debug, PartialEq, Hash)]
+    #[derive(XType, Serialize, Deserialize, Clone, Debug, PartialEq, Hash)]
     enum Union {
         #[dds(case = 1)]
         Left(u32),
@@ -988,7 +984,7 @@ fn test_keys_can_contain_unions_without_a_default_variant() {
         Right(u32),
     }
 
-    #[derive(XType, CdrBounds, Serialize, Deserialize, Clone, Debug, PartialEq, Hash)]
+    #[derive(XType, Serialize, Deserialize, Clone, Debug, PartialEq, Hash)]
     struct Part {
         #[dds(key)]
         id: u32,
@@ -1573,7 +1569,7 @@ fn test_keyed_types_are_interoperable() {
     check_interoperability(&NestedKey::default());
 }
 
-#[derive(XType, CdrBounds, Serialize, Deserialize, Clone, Debug, PartialEq, Hash)]
+#[derive(XType, Serialize, Deserialize, Clone, Debug, PartialEq, Hash)]
 #[dds(extensibility = "mutable")]
 struct PartialKey {
     #[dds(id = 9)]
@@ -1605,7 +1601,7 @@ impl PartialKey {
     }
 }
 
-#[derive(XType, CdrBounds, Serialize, Deserialize, Clone, Debug, Default, PartialEq, Hash)]
+#[derive(XType, Serialize, Deserialize, Clone, Debug, Default, PartialEq, Hash)]
 struct AllMembers {
     part: PartialKey,
     value: u8,
