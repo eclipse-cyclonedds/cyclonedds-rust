@@ -24,6 +24,7 @@ syn = { version = "3", default-features = false, features = [
 ] }
 
 [dev-dependencies]
+serde = { version = "1.0.228", features = ["derive"] }
 trybuild = "1.0.116"
 
 [lints]

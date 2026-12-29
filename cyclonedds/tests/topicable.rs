@@ -86,3 +86,27 @@ fn test_topicable_with_invalid_topic_name() -> dds::Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn test_topicable_with_generic_defaults() -> dds::Result<()> {
+    #[derive(Topicable, Debug, Clone, serde::Serialize, serde::Deserialize, Default, PartialEq)]
+    struct Data<T = i32, const N: usize = 2> {
+        #[dds(key)]
+        id: u32,
+        x: T,
+    }
+
+    let domain = dds::Domain::default();
+    let participant = dds::Participant::new(&domain)?;
+    let topic = dds::Topic::<Data>::new(&participant, "data")?;
+    let reader = dds::Reader::new(&topic)?;
+    let writer = dds::Writer::new(&topic)?;
+
+    let sample: Data = Data { id: 1, x: 2 };
+    writer.write(&sample)?;
+
+    let samples = reader.read()?;
+    assert_eq!(samples.first().map(|sample| &**sample), Some(&sample));
+
+    Ok(())
+}

@@ -1,0 +1,49 @@
+error: Unsupported shape `unnamed fields`. Expected named fields or one unnamed field.
+ --> tests/compilation-failure/xtype_structs.rs:4:10
+  |
+4 | #[derive(XType)]
+  |          ^^^^^
+  |
+  = note: this error originates in the derive macro `XType` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: `extensibility` is not supported for newtype structs
+ --> tests/compilation-failure/xtype_structs.rs:9:8
+  |
+9 | struct Newtype(i32);
+  |        ^^^^^^^
+
+error: `key` is not supported for newtype structs
+  --> tests/compilation-failure/xtype_structs.rs:12:8
+   |
+12 | struct KeyedNewtype(#[dds(key)] i32);
+   |        ^^^^^^^^^^^^
+
+error: `bit_bound` is not supported for structs
+  --> tests/compilation-failure/xtype_structs.rs:16:8
+   |
+16 | struct BitBound {
+   |        ^^^^^^^^
+
+error: Unknown value: `unknown`. Available values: `appendable`, `final`, `mutable`
+  --> tests/compilation-failure/xtype_structs.rs:21:23
+   |
+21 | #[dds(extensibility = "unknown")]
+   |                       ^^^^^^^^^
+
+error: the serde attribute `flatten` is not supported by this derive macro
+  --> tests/compilation-failure/xtype_structs.rs:28:13
+   |
+28 |     #[serde(flatten)]
+   |             ^^^^^^^
+
+error: the serde attribute `with` is not supported by this derive macro
+  --> tests/compilation-failure/xtype_structs.rs:34:13
+   |
+34 |     #[serde(with = "Serialize")]
+   |             ^^^^^^^^^^^^^^^^^^
+
+error: key fields can't be skipped
+  --> tests/compilation-failure/xtype_structs.rs:42:5
+   |
+42 |     x: i32,
+   |     ^

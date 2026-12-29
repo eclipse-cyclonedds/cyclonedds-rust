@@ -1,0 +1,11 @@
+error: `mutable` is not supported for enums without data
+ --> tests/compilation-failure/xtype_enums.rs:5:6
+  |
+5 | enum Extensible {
+  |      ^^^^^^^^^^
+
+error: `case` is not supported for enums without data
+  --> tests/compilation-failure/xtype_enums.rs:10:6
+   |
+10 | enum Case {
+   |      ^^^^

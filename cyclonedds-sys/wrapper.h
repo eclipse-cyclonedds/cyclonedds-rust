@@ -7,6 +7,8 @@
 #include <dds/ddsi/ddsi_radmin.h>
 #include <dds/ddsi/ddsi_serdata.h>
 #include <dds/ddsi/ddsi_sertype.h>
+#include <dds/ddsi/ddsi_typelib.h>
+#include <dds/ddsrt/string.h>
 
 // Wrapper Functions:
 //

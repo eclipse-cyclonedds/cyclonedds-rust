@@ -1,13 +1,15 @@
 //! Operations that allow Cyclone to interact with Rust allocated data
 //! structures. These are threaded through the [`Sertype`] type.
 
+use std::cell::UnsafeCell;
 use std::ffi::CStr;
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use crate::internal::ffi::InternalSample;
-use crate::internal::ffi::serdata_ops::DDSI_RTPS_HEADER_SIZE;
 use crate::internal::sertype::Sertype;
-use crate::internal::traits::CdrHeader;
+use crate::internal::type_support::TypeSupport;
+use crate::xtypes::Version;
 
 /// A version to allow Cyclone DDS to ensure backwards compatibility if breaking
 /// changes to the sertype API are introduced.
@@ -55,11 +57,12 @@ impl SertypeVersion {
 /// part of the `sertopic` -> `sertype` changeover.
 pub const ARG: *mut std::ffi::c_void = std::ptr::null_mut();
 
+/// The bits of `flags_refc` which contain the reference count.
+const SERTYPE_REFC_MASK: u32 = cyclonedds_sys::DDSI_SERTYPE_REFC_MASK;
+
 /// A flag specifying that the data representation in use corresponds to XCDR1.
-#[allow(unused)]
 pub const DATA_REPRESENTATION_XCDR1: u32 = cyclonedds_sys::DDS_DATA_REPRESENTATION_XCDR1;
 /// A flag specifying that the data representation in use corresponds to XCDR2.
-#[allow(unused)]
 pub const DATA_REPRESENTATION_XCDR2: u32 = cyclonedds_sys::DDS_DATA_REPRESENTATION_XCDR2;
 
 /// This exists to ensure that initializing `cyclonedds_sys::ddsi_sertype_ops`
@@ -69,6 +72,41 @@ pub(crate) const fn zeroed_sertype_ops() -> cyclonedds_sys::ddsi_sertype_ops {
     // SAFETY: `cyclonedds_sys::ddsi_sertype_ops` is repr(C) and consists solely of
     // function pointers and various integer types.
     unsafe { std::mem::MaybeUninit::zeroed().assume_init() }
+}
+
+impl<T> Sertype<T>
+where
+    T: crate::Topicable,
+{
+    /// The description of the type. Types without a description only support
+    /// the XCDR1 data representation.
+    pub(crate) const fn type_support(&self) -> Option<&TypeSupport> {
+        // SAFETY: the pointer is valid as long as the sertype or its base, which is
+        // kept alive by the reference in `base_sertype`.
+        unsafe { self.type_support.as_ref() }
+    }
+
+    /// Like [`type_support`](Self::type_support), but shares the ownership.
+    pub(crate) fn shared_type_support(&self) -> Option<Arc<TypeSupport>> {
+        (!self.type_support.is_null()).then(|| {
+            // SAFETY: the pointer was created by `Arc::into_raw` and is valid, see
+            // above. The new reference is owned by the result.
+            unsafe {
+                Arc::increment_strong_count(self.type_support);
+                Arc::from_raw(self.type_support)
+            }
+        })
+    }
+
+    /// Releases the description of a sertype that is not derived.
+    pub(crate) fn release_type_support(&mut self) {
+        let type_support = std::mem::replace(&mut self.type_support, std::ptr::null());
+        if self.inner.get_mut().base_sertype.is_null() && !type_support.is_null() {
+            // SAFETY: the pointer was created by `Arc::into_raw` and is owned by this
+            // sertype because it is not derived.
+            drop(unsafe { Arc::from_raw(type_support) });
+        }
+    }
 }
 
 /// Free a [`Sertype`] created on the Rust side of the FFI.
@@ -211,11 +249,19 @@ pub unsafe extern "C" fn equal<T>(
 where
     T: crate::Topicable,
 {
-    let lhs = unsafe { &mut *(lhs as *mut Sertype<T>) };
-    let rhs = unsafe { &mut *(rhs as *mut Sertype<T>) };
+    let lhs = unsafe { &*lhs.cast::<Sertype<T>>() };
+    let rhs = unsafe { &*rhs.cast::<Sertype<T>>() };
 
-    // Also base this on the type support identifier?
-    unsafe { CStr::from_ptr(lhs.inner.type_name) == CStr::from_ptr(rhs.inner.type_name) }
+    let has_same_name = unsafe {
+        CStr::from_ptr((*lhs.inner.get()).type_name) == CStr::from_ptr((*rhs.inner.get()).type_name)
+    };
+    let has_same_type = match (lhs.type_support(), rhs.type_support()) {
+        (Some(lhs), Some(rhs)) => lhs.type_object == rhs.type_object,
+        (None, None) => true,
+        _ => false,
+    };
+
+    has_same_name && has_same_type
 }
 
 /// Compute a hash for a DDS data type.
@@ -227,9 +273,9 @@ pub unsafe extern "C" fn hash<T>(sertype: *const cyclonedds_sys::ddsi_sertype) -
 where
     T: crate::Topicable,
 {
-    let sertype = unsafe { &mut *(sertype as *mut Sertype<T>) };
+    let sertype = unsafe { &*sertype.cast::<Sertype<T>>() };
 
-    let name = unsafe { CStr::from_ptr(sertype.inner.type_name) };
+    let name = unsafe { CStr::from_ptr((*sertype.inner.get()).type_name) };
     let type_size = std::mem::size_of::<T>();
 
     // Prepare the 32-bit hash by running the default hasher which produces a
@@ -250,9 +296,12 @@ where
     hash
 }
 
-/// TODO Unimplemented.
+/// Returns the `XTypes` identifier of the type or null if the type does not have a
+/// description.
+///
 /// # Safety
-#[allow(unused)]
+/// The provided `sertype` must be a valid sertype created through
+/// [`Sertype::new`].
 pub unsafe extern "C" fn type_id<T>(
     sertype: *const cyclonedds_sys::ddsi_sertype,
     kind: cyclonedds_sys::ddsi_typeid_kind_t,
@@ -260,52 +309,66 @@ pub unsafe extern "C" fn type_id<T>(
 where
     T: crate::Topicable,
 {
-    let args = (sertype, kind);
-    eprintln!(
-        "sertype_ops::type_id<{}>({args:?})",
-        std::any::type_name::<T>()
-    );
+    let sertype = unsafe { &*sertype.cast::<Sertype<T>>() };
 
-    std::ptr::null_mut()
+    sertype
+        .type_support()
+        .map_or(std::ptr::null_mut(), |type_support| {
+            type_support.type_object.type_id(kind)
+        })
 }
 
-/// TODO Unimplemented.
+/// Returns the `XTypes` type objects of the type and its dependencies or null if
+/// the type does not have a description.
+///
 /// # Safety
-#[allow(unused)]
+/// The provided `sertype` must be a valid sertype created through
+/// [`Sertype::new`].
 pub unsafe extern "C" fn type_map<T>(
     sertype: *const cyclonedds_sys::ddsi_sertype,
 ) -> *mut cyclonedds_sys::ddsi_typemap
 where
     T: crate::Topicable,
 {
-    let args = sertype;
-    eprintln!(
-        "sertype_ops::type_map<{}>({args:?})",
-        std::any::type_name::<T>()
-    );
-    std::ptr::null_mut()
+    let sertype = unsafe { &*sertype.cast::<Sertype<T>>() };
+
+    sertype
+        .type_support()
+        .map_or(std::ptr::null_mut(), |type_support| {
+            type_support.type_object.type_mapping()
+        })
 }
 
-/// TODO Unimplemented.
+/// Returns the `XTypes` type information or null if the type does not have a
+/// description.
+///
 /// # Safety
-#[allow(unused)]
+/// The provided `sertype` must be a valid sertype created through
+/// [`Sertype::new`].
 pub unsafe extern "C" fn type_info<T>(
     sertype: *const cyclonedds_sys::ddsi_sertype,
 ) -> *mut cyclonedds_sys::ddsi_typeinfo
 where
     T: crate::Topicable,
 {
-    let args = sertype;
-    eprintln!(
-        "sertype_ops::type_info<{}>({args:?})",
-        std::any::type_name::<T>()
-    );
-    std::ptr::null_mut()
+    let sertype = unsafe { &*sertype.cast::<Sertype<T>>() };
+
+    sertype
+        .type_support()
+        .map_or(std::ptr::null_mut(), |type_support| {
+            type_support.type_object.type_information()
+        })
 }
 
-/// TODO Unimplemented.
+/// Returns a sertype for the data representation of a reader or a writer, or
+/// null if the data representation is unknown.
+///
+/// This is the provided `sertype` itself if it already matches. Otherwise it is
+/// a shallow copy that holds a reference to the provided `sertype`.
+///
 /// # Safety
-#[allow(unused)]
+/// The provided `sertype` must be a valid sertype created through
+/// [`Sertype::new`].
 pub unsafe extern "C" fn derive_sertype<T>(
     sertype: *const cyclonedds_sys::ddsi_sertype,
     data_representation: cyclonedds_sys::dds_data_representation_id_t,
@@ -314,80 +377,79 @@ pub unsafe extern "C" fn derive_sertype<T>(
 where
     T: crate::Topicable,
 {
-    let args = (
-        sertype,
-        data_representation,
-        type_consistency_enforcement_qos,
-    );
-    eprintln!(
-        "sertype_ops::derive_sertype<{}>({args:?})",
-        std::any::type_name::<T>()
-    );
-
-    std::ptr::null_mut()
-}
-
-/// TODO Unimplemented.
-/// # Safety
-pub unsafe extern "C" fn get_serialized_size<T>(
-    sertype: *const cyclonedds_sys::ddsi_sertype,
-    serdata_kind: cyclonedds_sys::ddsi_serdata_kind,
-    sample: *const std::ffi::c_void,
-    size: *mut usize,
-    encoding_identifier: *mut u16,
-) -> i32
-where
-    T: crate::Topicable,
-{
-    let args = (sertype, serdata_kind, sample, size, encoding_identifier);
-    eprintln!(
-        "sertype_ops::get_serialized_size<{}>({args:?})",
-        std::any::type_name::<T>()
-    );
-    0
-}
-
-///
-/// # Safety
-pub unsafe extern "C" fn serialize_into<T>(
-    _sertype: *const cyclonedds_sys::ddsi_sertype,
-    serdata_kind: cyclonedds_sys::ddsi_serdata_kind,
-    sample: *const std::ffi::c_void,
-    destination_buffer: *mut std::ffi::c_void,
-    destination_buffer_length: usize,
-) -> bool
-where
-    T: crate::Topicable,
-{
-    let buffer = unsafe {
-        std::slice::from_raw_parts_mut(destination_buffer.cast(), destination_buffer_length)
+    let version = match u32::try_from(data_representation) {
+        Ok(DATA_REPRESENTATION_XCDR1) => Version::Xcdr1,
+        Ok(DATA_REPRESENTATION_XCDR2) => Version::Xcdr2,
+        _ => return std::ptr::null_mut(),
     };
+    let prevent_type_widening = type_consistency_enforcement_qos.prevent_type_widening;
 
-    if let Some(header) = buffer.get_mut(0..DDSI_RTPS_HEADER_SIZE) {
-        header.copy_from_slice(&byteorder::NativeEndian::cdr_header());
-    } else {
-        return false;
+    let base = unsafe { &*sertype.cast::<Sertype<T>>() };
+    if base.type_support.is_null()
+        || (base.version == version && base.prevent_type_widening == prevent_type_widening)
+    {
+        return sertype.cast_mut();
     }
 
-    if sample.is_null() {
-        false
-    } else {
-        let sample = unsafe { &*(sample.cast::<InternalSample<'_, T>>()) };
-        match (
-            crate::internal::serdata::Kind::try_from(serdata_kind),
-            sample,
-        ) {
-            (Ok(crate::internal::serdata::Kind::Data), InternalSample::Sample(sample)) => buffer
-                .get_mut(DDSI_RTPS_HEADER_SIZE..)
-                .is_some_and(|bytes| {
-                    cdr_encoding::to_writer::<_, byteorder::NativeEndian, _>(bytes, sample).is_ok()
-                }),
-            (Ok(crate::internal::serdata::Kind::Key), InternalSample::Key(key)) => buffer
-                .get_mut(DDSI_RTPS_HEADER_SIZE..)
-                .is_some_and(|bytes| {
-                    cdr_encoding::to_writer::<_, byteorder::NativeEndian, _>(bytes, key).is_ok()
-                }),
-            _ => false,
+    // Cyclone DDS releases the memory of a derived sertype with `ddsrt_free` and
+    // without calling `free` once it is no longer used. The name and the type
+    // support are borrowed from the base, which outlives the derived sertype
+    // because the latter holds a reference to it.
+    let mut derived = std::mem::MaybeUninit::<Sertype<T>>::uninit();
+    unsafe {
+        let fields = derived.as_mut_ptr();
+        let inner = UnsafeCell::raw_get(&raw const (*fields).inner);
+        copy_sertype(sertype, inner);
+        (*inner).base_sertype = sertype;
+        (&raw mut (*fields).type_support).write(base.type_support);
+        (&raw mut (*fields).version).write(version);
+        (&raw mut (*fields).prevent_type_widening).write(prevent_type_widening);
+
+        // The memory must be allocated by Cyclone DDS.
+        let derived =
+            cyclonedds_sys::ddsrt_memdup(fields.cast(), std::mem::size_of::<Sertype<T>>());
+        if derived.is_null() {
+            // Cyclone DDS would use the base instead of reporting an error, which
+            // has a different data representation.
+            std::alloc::handle_alloc_error(std::alloc::Layout::new::<Sertype<T>>());
         }
+        cyclonedds_sys::ddsi_sertype_ref(sertype);
+        derived.cast()
+    }
+}
+
+/// Copies a sertype except for its reference count, which is set to zero.
+///
+/// All of the other fields are constant once the sertype is registered.
+///
+/// # Safety
+/// The `source` must point to a valid sertype and `target` must be valid for
+/// writes. They must not overlap.
+unsafe fn copy_sertype(
+    source: *const cyclonedds_sys::ddsi_sertype,
+    target: *mut cyclonedds_sys::ddsi_sertype,
+) {
+    use std::mem::{MaybeUninit, offset_of, size_of};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    // Copy the bytes around the field, so that this does not have to be adapted
+    // if the C library adds new fields.
+    const START: usize = offset_of!(cyclonedds_sys::ddsi_sertype, flags_refc);
+    const END: usize = START + size_of::<cyclonedds_sys::ddsrt_atomic_uint32_t>();
+    const SIZE: usize = size_of::<cyclonedds_sys::ddsi_sertype>();
+    for (start, end) in [(0, START), (END, SIZE)] {
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                source.cast::<MaybeUninit<u8>>().add(start),
+                target.cast::<MaybeUninit<u8>>().add(start),
+                end - start,
+            );
+        }
+    }
+
+    unsafe {
+        let flags = AtomicU32::from_ptr((&raw const (*source).flags_refc.v).cast_mut());
+        let flags = flags.load(Ordering::Acquire) & !SERTYPE_REFC_MASK;
+        (&raw mut (*target).flags_refc.v).write(flags);
     }
 }

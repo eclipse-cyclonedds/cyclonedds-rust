@@ -1,0 +1,81 @@
+// The IDL that corresponds to the types in `tests.rs`, see there for the details.
+module fixture {
+  @final
+  struct Point {
+    double x;
+    double y;
+  };
+
+  @appendable
+  @bit_bound(16)
+  enum Color {
+    @default_literal Red,
+    @value(5) Green,
+    @value(-3) Blue
+  };
+
+  @final
+  enum Mode {
+    Off,
+    On
+  };
+
+  // The default is the first literal although it does not have the lowest value.
+  @final
+  enum Level {
+    @value(5) High,
+    @value(1) Low
+  };
+
+  @appendable
+  union Shape switch (long) {
+    case 1:
+      double circle;
+    case 2:
+    case 3:
+      sequence<Point> polygon;
+    default:
+      string name;
+  };
+
+  @final
+  union Selected switch (Mode) {
+    case Off:
+      uint8 off;
+    case On:
+      @id(7) Point on_point;
+  };
+
+  @mutable
+  @autoid(HASH)
+  struct Hashed {
+    long first;
+    @optional string second;
+  };
+
+  @topic
+  @mutable
+  struct Everything {
+    @key @id(3) uint32 id;
+    @key string<8> name;
+    boolean flag;
+    octet raw;
+    char letter;
+    int8 i8;
+    uint8 u8;
+    int16 i16;
+    uint16 u16;
+    int64 i64;
+    uint64 u64;
+    float f32;
+    double matrix[2][3];
+    sequence<long, 4> bounded;
+    sequence<string> strings;
+    @id(100) @must_understand Color color;
+    @optional Point point;
+    Shape shape;
+    Selected selected;
+    Hashed hashed;
+    Level level;
+  };
+};

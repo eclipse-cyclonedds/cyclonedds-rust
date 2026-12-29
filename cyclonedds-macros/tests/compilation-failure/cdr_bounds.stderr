@@ -1,0 +1,23 @@
+error: types with generic parameters are not supported
+ --> tests/compilation-failure/cdr_bounds.rs:4:15
+  |
+4 | struct Generic<T> {
+  |               ^^^
+
+error: the serde attribute `flatten` is not supported by this derive macro
+  --> tests/compilation-failure/cdr_bounds.rs:10:13
+   |
+10 |     #[serde(flatten)]
+   |             ^^^^^^^
+
+error: the serde attribute `untagged` is not supported by this derive macro
+  --> tests/compilation-failure/cdr_bounds.rs:15:9
+   |
+15 | #[serde(untagged)]
+   |         ^^^^^^^^
+
+error: unions are not supported
+  --> tests/compilation-failure/cdr_bounds.rs:21:1
+   |
+21 | union Union {
+   | ^^^^^

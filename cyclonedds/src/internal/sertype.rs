@@ -5,7 +5,12 @@
 //! and the set of interface functions are registered with Cyclone through the
 //! [`cyclonedds_sys::ddsi_sertype`].
 
+use std::cell::UnsafeCell;
+use std::sync::Arc;
+
 use crate::internal::ffi;
+use crate::internal::type_support::TypeSupport;
+use crate::xtypes::Version;
 
 /// The extension point for wrapping [`cyclonedds_sys::ddsi_sertype`].
 #[repr(C)]
@@ -14,7 +19,26 @@ pub struct Sertype<T>
 where
     T: crate::Topicable,
 {
-    pub(crate) inner: cyclonedds_sys::ddsi_sertype,
+    /// The part that is shared with Cyclone DDS.
+    ///
+    /// Other threads can change the reference count at any time, even while
+    /// there is a shared reference to the [`Sertype`]. So this requires an
+    /// [`UnsafeCell`], and there must not be any reference to its contents
+    /// unless the [`Sertype`] is not shared.
+    pub(crate) inner: UnsafeCell<cyclonedds_sys::ddsi_sertype>,
+    /// The description of the type or null, see
+    /// [`type_support`](Self::type_support).
+    ///
+    /// This is created by [`Arc::into_raw`]. It is owned by the sertype unless
+    /// [`base_sertype`](cyclonedds_sys::ddsi_sertype::base_sertype) is set, in
+    /// which case it is borrowed from the base. The operations that access and
+    /// release it are unsafe, so they are implemented in
+    /// [`sertype_ops`](ffi::sertype_ops).
+    pub(crate) type_support: *const TypeSupport,
+    /// The encoding that is used for writing.
+    pub(crate) version: Version,
+    /// Whether samples are discarded if they do not contain all of the members.
+    pub(crate) prevent_type_widening: bool,
     phantom: std::marker::PhantomData<T>,
 }
 
@@ -36,19 +60,14 @@ where
             free_samples: Some(ffi::sertype_ops::free_samples::<T>),
             equal: Some(ffi::sertype_ops::equal::<T>),
             hash: Some(ffi::sertype_ops::hash::<T>),
-
-            // TODO integrate typelib feature?
-            // type_id: Some(ffi::sertype_ops::type_id::<T>),
-            // type_map: Some(ffi::sertype_ops::type_map::<T>),
-            // type_info: Some(ffi::sertype_ops::type_info::<T>),
-            // derive_sertype: Some(ffi::sertype_ops::derive_sertype::<T>),
-            type_id: None,
-            type_map: None,
-            type_info: None,
-            derive_sertype: None,
-
-            get_serialized_size: Some(ffi::sertype_ops::get_serialized_size::<T>),
-            serialize_into: Some(ffi::sertype_ops::serialize_into::<T>),
+            type_id: Some(ffi::sertype_ops::type_id::<T>),
+            type_map: Some(ffi::sertype_ops::type_map::<T>),
+            type_info: Some(ffi::sertype_ops::type_info::<T>),
+            derive_sertype: Some(ffi::sertype_ops::derive_sertype::<T>),
+            // These are optional and only used for PSMX plugins, which are not
+            // supported.
+            get_serialized_size: None,
+            serialize_into: None,
             ..ffi::sertype_ops::zeroed_sertype_ops()
         };
     // NOTE: the struct update syntax has been used intentionally even though all
@@ -72,22 +91,59 @@ where
             free: Some(ffi::serdata_ops::free::<T>),
             print: Some(ffi::serdata_ops::print::<T>),
             get_keyhash: Some(ffi::serdata_ops::get_keyhash::<T>),
-            from_loaned_sample: Some(ffi::serdata_ops::from_loaned_sample::<T>),
-            from_psmx: Some(ffi::serdata_ops::from_psmx::<T>),
+            // Cyclone DDS does not use PSMX plugins for writers and readers without
+            // these operations, so that samples are delivered in the usual way.
+            from_loaned_sample: None,
+            from_psmx: None,
             ..ffi::serdata_ops::zeroed_serdata_ops()
         };
 
-    /// Create a new [`Sertype<T>`].
-    pub fn new(type_name: &std::ffi::CStr, topic_has_key: bool) -> Self {
+    /// Create a new [`Sertype<T>`]. Types without a description do not have any
+    /// `type_support`.
+    pub fn new(
+        type_name: &std::ffi::CStr,
+        topic_has_key: bool,
+        type_support: Option<TypeSupport>,
+    ) -> Self {
+        let (version, data_representations) = type_support.as_ref().map_or(
+            (
+                Version::Xcdr1,
+                cyclonedds_sys::DDS_DATA_REPRESENTATION_FLAG_XCDR1,
+            ),
+            |type_support| {
+                (
+                    type_support.default_version(),
+                    type_support.data_representations(),
+                )
+            },
+        );
+        let mut data_type_props = 0;
+        if version == Version::Xcdr2 {
+            data_type_props |= cyclonedds_sys::dds_data_type_properties_t::from(
+                cyclonedds_sys::DDS_DATA_TYPE_DEFAULTS_TO_XCDR2,
+            );
+        }
+        if topic_has_key {
+            data_type_props |= cyclonedds_sys::dds_data_type_properties_t::from(
+                cyclonedds_sys::DDS_DATA_TYPE_CONTAINS_KEY,
+            );
+        }
+
         let inner = ffi::ddsi_sertype_new(
             type_name,
             &Self::SERTYPE_OPS,
             &Self::SERDATA_OPS,
-            topic_has_key,
+            data_type_props,
+            data_representations,
         );
 
         Sertype {
-            inner,
+            inner: inner.into(),
+            type_support: type_support.map_or(std::ptr::null(), |type_support| {
+                Arc::into_raw(Arc::new(type_support))
+            }),
+            version,
+            prevent_type_widening: false,
             phantom: std::marker::PhantomData,
         }
     }
@@ -98,6 +154,11 @@ where
     T: crate::Topicable,
 {
     fn drop(&mut self) {
-        ffi::ddsi_sertype_fini(&mut self.inner);
+        debug_assert!(
+            self.inner.get_mut().base_sertype.is_null(),
+            "Cyclone DDS releases derived sertypes without dropping them"
+        );
+        ffi::ddsi_sertype_fini(self.inner.get_mut());
+        self.release_type_support();
     }
 }

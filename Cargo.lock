@@ -199,6 +199,7 @@ dependencies = [
  "darling",
  "proc-macro2",
  "quote",
+ "serde",
  "syn 3.0.10",
  "trybuild",
 ]

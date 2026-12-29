@@ -8,6 +8,12 @@
 mod listener;
 pub mod serdata_ops;
 pub mod sertype_ops;
+pub(crate) mod type_object;
+
+#[cfg(test)]
+mod key_hash_tests;
+#[cfg(test)]
+pub(crate) mod oracle;
 
 pub use listener::{
     Listener, dds_create_listener, dds_delete_listener, dds_listener_set_data_available,
@@ -18,6 +24,8 @@ pub use listener::{
     dds_listener_set_requested_incompatible_qos, dds_listener_set_sample_lost,
     dds_listener_set_sample_rejected, dds_listener_set_subscription_matched, dds_set_listener,
 };
+
+use std::cell::UnsafeCell;
 
 use crate::Result;
 use crate::error::IntoError;
@@ -74,12 +82,12 @@ pub fn dds_set_status_mask(entity: cyclonedds_sys::dds_entity_t, mask: u32) -> R
 /// Create a new serdata. This is primarily used by the
 /// [`Serdata`][`crate::internal::serdata::Serdata`] wrapper.
 pub fn ddsi_serdata_new(
-    sertype: &cyclonedds_sys::ddsi_sertype,
+    sertype: &UnsafeCell<cyclonedds_sys::ddsi_sertype>,
     kind: cyclonedds_sys::ddsi_serdata_kind,
 ) -> cyclonedds_sys::ddsi_serdata {
     let mut serdata = cyclonedds_sys::ddsi_serdata::default();
 
-    unsafe { cyclonedds_sys::ddsi_serdata_init(&raw mut serdata, sertype, kind) }
+    unsafe { cyclonedds_sys::ddsi_serdata_init(&raw mut serdata, sertype.get(), kind) }
     serdata
 }
 
@@ -93,8 +101,12 @@ pub fn ddsi_serdata_ref(serdata: &mut cyclonedds_sys::ddsi_serdata) {
 
 /// Decrement the reference count of a serdata. This is primarily used by the
 /// [`Serdata`][`crate::internal::serdata::Serdata`] wrapper.
+///
+/// # Safety
+/// `serdata` must be a valid pointer. If this was the last reference then the
+/// serdata is freed, so there must not be any Rust reference to it.
 #[inline]
-pub fn ddsi_serdata_unref(serdata: &mut cyclonedds_sys::ddsi_serdata) {
+pub unsafe fn ddsi_serdata_unref(serdata: *mut cyclonedds_sys::ddsi_serdata) {
     unsafe { cyclonedds_sys::ddsi_serdata_unref(serdata) };
 }
 
@@ -104,18 +116,23 @@ pub fn ddsi_sertype_new(
     type_name: &std::ffi::CStr,
     sertype_ops: &cyclonedds_sys::ddsi_sertype_ops,
     serdata_ops: &cyclonedds_sys::ddsi_serdata_ops,
-    topic_has_key: bool,
+    data_type_props: cyclonedds_sys::dds_data_type_properties_t,
+    allowed_data_representations: u32,
 ) -> cyclonedds_sys::ddsi_sertype {
     let mut sertype = cyclonedds_sys::ddsi_sertype::default();
 
     unsafe {
-        cyclonedds_sys::ddsi_sertype_init(
+        cyclonedds_sys::ddsi_sertype_init_props(
             &raw mut sertype,
             type_name.as_ptr(),
             sertype_ops,
             serdata_ops,
-            // the interface is based around topic_kind_no_key so invert here.
-            !topic_has_key,
+            // The size is only relevant for types which can be copied with
+            // `memcpy`.
+            0,
+            data_type_props,
+            allowed_data_representations,
+            0,
         );
     };
 
@@ -365,9 +382,66 @@ pub fn dds_qos_set_reader_data_lifecycle(
     }
 }
 
+pub fn dds_qos_set_data_representation(
+    qos: &mut cyclonedds_sys::dds_qos_t,
+    representations: &[cyclonedds_sys::dds_data_representation_id_t],
+) {
+    let n = u32::try_from(representations.len()).expect("too many data representations supplied");
+    unsafe { cyclonedds_sys::dds_qset_data_representation(qos, n, representations.as_ptr()) }
+}
+
+pub fn dds_qos_set_type_consistency(
+    qos: &mut cyclonedds_sys::dds_qos_t,
+    type_consistency: &cyclonedds_sys::dds_type_consistency_enforcement_qospolicy,
+) {
+    unsafe {
+        cyclonedds_sys::dds_qset_type_consistency(
+            qos,
+            type_consistency.kind,
+            type_consistency.ignore_sequence_bounds,
+            type_consistency.ignore_string_bounds,
+            type_consistency.ignore_member_names,
+            type_consistency.prevent_type_widening,
+            type_consistency.force_type_validation,
+        );
+    }
+}
+
 pub fn dds_qos_set_entity_name(qos: &mut cyclonedds_sys::dds_qos_t, name: &std::ffi::CStr) {
     unsafe {
         cyclonedds_sys::dds_qset_entity_name(qos, name.as_ptr());
+    }
+}
+
+/// Writes an error to the log of Cyclone DDS.
+///
+/// This is used for details which can't be represented by
+/// [`Error`](crate::Error).
+pub fn log_error(message: &str) {
+    log(cyclonedds_sys::DDS_LC_ERROR, message);
+}
+
+/// Writes a warning to the log of Cyclone DDS.
+///
+/// This is used for problems that are caused by the data of other applications.
+pub fn log_warning(message: &str) {
+    log(cyclonedds_sys::DDS_LC_WARNING, message);
+}
+
+fn log(category: u32, message: &str) {
+    // The message can contain arbitrary names, so it must not be the format.
+    let Ok(message) = std::ffi::CString::new(message.replace('\0', "\\0")) else {
+        return;
+    };
+    unsafe {
+        cyclonedds_sys::dds_log(
+            category,
+            c"cyclonedds-rust".as_ptr(),
+            0,
+            c"cyclonedds-rust".as_ptr(),
+            c"%s\n".as_ptr(),
+            message.as_ptr(),
+        );
     }
 }
 
@@ -725,7 +799,7 @@ pub fn dds_get_matched_subscriptions(
 pub(crate) unsafe extern "C" fn dds_read_with_collector_callback<T>(
     arg: *mut std::ffi::c_void,
     info: *const cyclonedds_sys::dds_sample_info_t,
-    sertype: *const cyclonedds_sys::ddsi_sertype,
+    _sertype: *const cyclonedds_sys::ddsi_sertype,
     serdata: *mut cyclonedds_sys::ddsi_serdata,
 ) -> cyclonedds_sys::dds_return_t
 where
@@ -734,8 +808,7 @@ where
     let buffer = unsafe { &mut *(arg.cast::<Vec<crate::sample::SampleOrKey<T>>>()) };
 
     let info = unsafe { &*info };
-    let _sertype = unsafe { &mut *(sertype as *mut crate::internal::sertype::Sertype<T>) };
-    let serdata = unsafe { &mut *(serdata.cast::<crate::internal::serdata::Serdata<T>>()) };
+    let serdata = unsafe { &*serdata.cast::<crate::internal::serdata::Serdata<T>>() };
 
     let valid_data = info.valid_data;
     let info: crate::sample::Info = info.into();
@@ -1097,4 +1170,4 @@ pub fn dds_waitset_wait_until<'a, A>(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

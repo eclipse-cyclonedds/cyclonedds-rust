@@ -1,0 +1,23 @@
+error: generic parameters without a default are not supported
+ --> tests/compilation-failure/topicable_with_generics.rs:4:15
+  |
+4 | struct Generic<T> {
+  |               ^^^
+
+error: generic parameters without a default are not supported
+ --> tests/compilation-failure/topicable_with_generics.rs:9:23
+  |
+9 | struct PartialDefaults<T, const N: usize = 1> {
+  |                       ^^^^^^^^^^^^^^^^^^^^^^^
+
+error: generic parameters without a default are not supported
+  --> tests/compilation-failure/topicable_with_generics.rs:14:16
+   |
+14 | struct Lifetime<'a> {
+   |                ^^^^
+
+error: types with generic parameters are not supported
+  --> tests/compilation-failure/topicable_with_generics.rs:20:17
+   |
+20 | struct Described<T = i32> {
+   |                 ^^^^^^^^^

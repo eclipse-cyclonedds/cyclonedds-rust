@@ -1,6 +1,8 @@
 use crate::internal::ffi;
 use crate::internal::sertype::Sertype;
 use crate::internal::traits::AsFfi;
+use crate::internal::type_support::TypeSupport;
+use crate::xtypes::DescribeError;
 use crate::{Participant, Result};
 
 /// A typed communication channel.
@@ -163,8 +165,16 @@ where
         let type_name = std::ffi::CString::new(T::dds_type_name().as_ref())
             .map_err(|_err| crate::error::Error::BadParameter)?;
 
-        let mut sertype =
-            std::mem::ManuallyDrop::new(Box::new(Sertype::<T>::new(&type_name, T::IS_KEYED)));
+        let type_support = T::type_description()
+            .map_err(DescribeError::log)?
+            .map(|ty| TypeSupport::new::<T>(self.participant.inner, ty))
+            .transpose()?;
+
+        let mut sertype = std::mem::ManuallyDrop::new(Box::new(Sertype::<T>::new(
+            &type_name,
+            T::IS_KEYED,
+            type_support,
+        )));
 
         self.listener
             .map(|listener| listener.as_ffi())
@@ -174,12 +184,12 @@ where
                 let inner = ffi::dds_create_topic(
                     self.participant.inner,
                     &name,
-                    &mut &mut sertype.inner,
+                    &mut sertype.inner.get_mut(),
                     self.qos.map(|qos| &qos.inner),
                     listener.as_ref(),
                 )
                 .inspect_err(|_| {
-                    ffi::ddsi_sertype_unref(&mut sertype.inner);
+                    ffi::ddsi_sertype_unref(sertype.inner.get_mut());
                 })?;
 
                 Ok(Topic {

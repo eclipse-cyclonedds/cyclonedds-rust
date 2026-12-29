@@ -653,28 +653,6 @@ impl AsFfi for ReaderDataLifecycle {
 // }
 
 // ///
-// pub enum TypeConsistency {
-//     ///
-//     DisallowTypeCoercion {
-//         ///
-//         force_type_validation: bool,
-//     },
-//     ///
-//     AllowTypeCoercion {
-//         ///
-//         ignore_sequence_bounds: bool,
-//         ///
-//         ignore_string_bounds: bool,
-//         ///
-//         ignore_member_names: bool,
-//         ///
-//         prevent_type_widening: bool,
-//         ///
-//         force_type_validation: bool,
-//     },
-// }
-
-// ///
 // pub struct WriterBatching {
 //     ///
 //     pub batch_updates: bool,
@@ -686,21 +664,147 @@ impl AsFfi for ReaderDataLifecycle {
 //     pub instances: Vec<String>,
 // }
 
-// ///
-// pub enum DataRepresentationKind {
-//     ///
-//     Xcdr1,
-//     ///
-//     Xml,
-//     ///
-//     Xcdr2,
-// }
+/// The encoding of serialized samples.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DataRepresentationKind {
+    /// Extended CDR encoding version 1, which includes plain CDR.
+    Xcdr1,
+    /// Extended CDR encoding version 2.
+    Xcdr2,
+}
 
-// ///
-// pub struct DataRepresentation {
-//     ///
-//     pub representations: std::collections::HashSet<DataRepresentationKind>,
-// }
+impl AsFfi for DataRepresentationKind {
+    type Target<'a> = cyclonedds_sys::dds_data_representation_id_t;
+
+    #[inline]
+    fn as_ffi(&self) -> Self::Target<'_> {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+        // The constants are 0 and 2.
+        match self {
+            Self::Xcdr1 => cyclonedds_sys::DDS_DATA_REPRESENTATION_XCDR1 as _,
+            Self::Xcdr2 => cyclonedds_sys::DDS_DATA_REPRESENTATION_XCDR2 as _,
+        }
+    }
+}
+
+/// Determines how samples are serialized.
+///
+/// Writers use the first data representation. Readers accept all of the listed
+/// data representations. A reader and a writer only match if the reader accepts
+/// the data representation of the writer.
+///
+/// By default readers accept both data representations if the type supports
+/// them. Writers use [`Xcdr2`](DataRepresentationKind::Xcdr2) if the topic type
+/// contains optional members or types that are not
+/// [`Final`](crate::xtypes::Extensibility::Final), and
+/// [`Xcdr1`](DataRepresentationKind::Xcdr1) otherwise.
+///
+/// [`Xcdr2`](DataRepresentationKind::Xcdr2) requires a [type
+/// description](crate::Topicable::type_description).
+/// [`Xcdr1`](DataRepresentationKind::Xcdr1) can't be used if an
+/// [`Appendable`](crate::xtypes::Extensibility::Appendable) type is nested in
+/// the topic type, except for optional members. Creating an entity fails if the
+/// type does not support one of the data representations.
+///
+/// Selecting a data representation other than the default of the topic type makes
+/// the delivery within a process slower, because samples are then serialized and
+/// deserialized for every reader instead of being shared.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataRepresentation {
+    /// The data representations in order of preference. Duplicates are ignored.
+    pub value: Vec<DataRepresentationKind>,
+}
+
+impl AsFfi for DataRepresentation {
+    type Target<'a> = Vec<cyclonedds_sys::dds_data_representation_id_t>;
+
+    #[inline]
+    fn as_ffi(&self) -> Self::Target<'_> {
+        // Cyclone DDS 11.1.1 reads out of bounds if there are duplicates, so they
+        // must not be passed on.
+        let mut representations = Vec::new();
+        for representation in self.value.iter().map(AsFfi::as_ffi) {
+            if !representations.contains(&representation) {
+                representations.push(representation);
+            }
+        }
+        representations
+    }
+}
+
+/// Determines whether a reader matches a writer that uses a different type.
+///
+/// This has no effect if either of the types does not have a [type
+/// description](crate::Topicable::type_description), unless `force_type_validation`
+/// is set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypeConsistencyEnforcement {
+    /// The types have to be equivalent.
+    DisallowTypeCoercion {
+        /// Do not match if the type information is not available.
+        force_type_validation: bool,
+    },
+    /// The type of the writer has to be assignable to the type of the reader.
+    AllowTypeCoercion {
+        /// Ignore the bounds of sequences.
+        ignore_sequence_bounds: bool,
+        /// Ignore the bounds of strings.
+        ignore_string_bounds: bool,
+        /// Ignore the names of members and only compare their ids.
+        ignore_member_names: bool,
+        /// Do not allow that members of the type of the reader are missing in
+        /// the type of the writer.
+        prevent_type_widening: bool,
+        /// Do not match if the type information is not available.
+        force_type_validation: bool,
+    },
+}
+
+impl Default for TypeConsistencyEnforcement {
+    fn default() -> Self {
+        Self::AllowTypeCoercion {
+            ignore_sequence_bounds: true,
+            ignore_string_bounds: true,
+            ignore_member_names: false,
+            prevent_type_widening: false,
+            force_type_validation: false,
+        }
+    }
+}
+
+impl AsFfi for TypeConsistencyEnforcement {
+    type Target<'a> = cyclonedds_sys::dds_type_consistency_enforcement_qospolicy;
+
+    #[inline]
+    fn as_ffi(&self) -> Self::Target<'_> {
+        match *self {
+            Self::DisallowTypeCoercion {
+                force_type_validation,
+            } => cyclonedds_sys::dds_type_consistency_enforcement_qospolicy {
+                kind: cyclonedds_sys::dds_type_consistency_kind_DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION,
+                ignore_sequence_bounds: false,
+                ignore_string_bounds: false,
+                ignore_member_names: false,
+                prevent_type_widening: false,
+                force_type_validation,
+            },
+            Self::AllowTypeCoercion {
+                ignore_sequence_bounds,
+                ignore_string_bounds,
+                ignore_member_names,
+                prevent_type_widening,
+                force_type_validation,
+            } => cyclonedds_sys::dds_type_consistency_enforcement_qospolicy {
+                kind: cyclonedds_sys::dds_type_consistency_kind_DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION,
+                ignore_sequence_bounds,
+                ignore_string_bounds,
+                ignore_member_names,
+                prevent_type_widening,
+                force_type_validation,
+            },
+        }
+    }
+}
 
 /// Assigns a human-readable name to an entity.
 ///

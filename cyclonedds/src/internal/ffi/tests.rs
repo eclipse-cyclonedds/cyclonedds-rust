@@ -1,6 +1,5 @@
 use super::*;
 use crate::Topicable;
-use crate::internal::ffi::serdata_ops::DDSI_RTPS_HEADER_SIZE;
 use crate::sample::SampleOrKeyInner;
 
 unsafe extern "C" fn sertype_free_mock(_: *mut cyclonedds_sys::ddsi_sertype) {}
@@ -59,7 +58,8 @@ fn test_ddsi_sertype_new_ref_unref_fini() {
             ..crate::internal::sertype::Sertype::<crate::tests::topic::Data>::SERTYPE_OPS
         },
         &crate::internal::sertype::Sertype::<crate::tests::topic::Data>::SERDATA_OPS,
-        false,
+        0,
+        cyclonedds_sys::DDS_DATA_REPRESENTATION_FLAG_XCDR1,
     );
     assert_eq!(sertype.flags_refc.v, 1);
     ddsi_sertype_ref(&mut sertype);
@@ -80,14 +80,18 @@ fn test_ddsi_serdata_new_ref_unref() {
             ..crate::internal::sertype::Sertype::<crate::tests::topic::Data>::SERTYPE_OPS
         },
         &crate::internal::sertype::Sertype::<crate::tests::topic::Data>::SERDATA_OPS,
-        false,
+        0,
+        cyclonedds_sys::DDS_DATA_REPRESENTATION_FLAG_XCDR1,
     );
 
-    let mut serdata = ddsi_serdata_new(&sertype, crate::internal::serdata::Kind::Data.into());
+    let mut serdata = ddsi_serdata_new(
+        std::cell::UnsafeCell::from_mut(&mut sertype),
+        crate::internal::serdata::Kind::Data.into(),
+    );
     assert_eq!(serdata.refc.v, 1);
     ddsi_serdata_ref(&mut serdata);
     assert_eq!(serdata.refc.v, 2);
-    ddsi_serdata_unref(&mut serdata);
+    unsafe { ddsi_serdata_unref(&raw mut serdata) };
     assert_eq!(serdata.refc.v, 1);
 
     ddsi_sertype_unref(&mut sertype);
@@ -116,12 +120,13 @@ fn test_dds_read_with_collector_callback_on_key() {
         crate::internal::sertype::Sertype::<crate::tests::topic::Data>::new(
             topic_name,
             crate::tests::topic::Data::IS_KEYED,
+            None,
         ),
     );
 
     let key = (10, 20);
     let sample = SampleOrKeyInner::<crate::tests::topic::Data>::new_key(key);
-    let mut serdata = crate::internal::serdata::Serdata::new(&sertype, sample);
+    let serdata = crate::internal::serdata::Serdata::new(&sertype, sample).unwrap();
 
     let mut samples = Vec::<crate::sample::SampleOrKey<crate::tests::topic::Data>>::new();
     let arg = (&raw mut samples).cast::<std::ffi::c_void>();
@@ -130,78 +135,66 @@ fn test_dds_read_with_collector_callback_on_key() {
         dds_read_with_collector_callback::<crate::tests::topic::Data>(
             arg,
             &raw const info,
-            &raw const sertype.inner,
-            &raw mut serdata.inner,
+            sertype.inner.get(),
+            serdata.inner.get(),
         );
     }
 
     assert_eq!(samples.len(), 1);
     assert_eq!(samples[0].key().unwrap(), &key);
 
-    crate::internal::ffi::ddsi_sertype_unref(&mut sertype.inner);
+    crate::internal::ffi::ddsi_sertype_unref(sertype.inner.get_mut());
     let _ = Box::into_raw(sertype);
 }
 
 #[test]
-fn test_unimplemented_sertype_ops() {
-    let result = unsafe {
-        sertype_ops::type_id::<crate::tests::topic::Data>(std::ptr::null(), Default::default())
-    };
-    assert_eq!(result, std::ptr::null_mut());
+fn test_type_ops_without_type_description() {
+    let mut sertype = Box::new(
+        crate::internal::sertype::Sertype::<crate::tests::topic::Data>::new(c"Data", true, None),
+    );
+    let sertype_ptr = sertype.inner.get().cast_const();
 
-    let result = unsafe { sertype_ops::type_map::<crate::tests::topic::Data>(std::ptr::null()) };
-    assert_eq!(result, std::ptr::null_mut());
-
-    let result = unsafe {
-        sertype_ops::derive_sertype::<crate::tests::topic::Data>(
-            std::ptr::null(),
-            Default::default(),
-            cyclonedds_sys::dds_type_consistency_enforcement_qospolicy::default(),
-        )
-    };
-    assert_eq!(result, std::ptr::null_mut());
-
-    let result = unsafe {
-        sertype_ops::get_serialized_size::<crate::tests::topic::Data>(
-            std::ptr::null(),
-            Default::default(),
-            std::ptr::null(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    };
-    assert_eq!(result, 0);
-
-    let result = unsafe { sertype_ops::type_info::<crate::tests::topic::Data>(std::ptr::null()) };
-    assert_eq!(result, std::ptr::null_mut());
-}
-
-#[test]
-fn test_unimplemented_serdata_ops() {
     unsafe {
-        serdata_ops::to_ser::<crate::tests::topic::Data>(
-            std::ptr::null(),
+        assert!(
+            sertype_ops::type_id::<crate::tests::topic::Data>(sertype_ptr, Default::default())
+                .is_null()
+        );
+        assert!(sertype_ops::type_map::<crate::tests::topic::Data>(sertype_ptr).is_null());
+        assert!(sertype_ops::type_info::<crate::tests::topic::Data>(sertype_ptr).is_null());
+
+        // The sertype can be used without any changes.
+        let derived = sertype_ops::derive_sertype::<crate::tests::topic::Data>(
+            sertype_ptr,
             0,
-            0,
-            std::ptr::null_mut(),
+            cyclonedds_sys::dds_type_consistency_enforcement_qospolicy::default(),
+        );
+        assert_eq!(derived.cast_const(), sertype_ptr);
+        // There is no XML representation.
+        assert!(
+            sertype_ops::derive_sertype::<crate::tests::topic::Data>(
+                sertype_ptr,
+                1,
+                cyclonedds_sys::dds_type_consistency_enforcement_qospolicy::default(),
+            )
+            .is_null()
         );
     }
+    assert_eq!(
+        sertype.inner.get_mut().allowed_data_representation,
+        cyclonedds_sys::DDS_DATA_REPRESENTATION_FLAG_XCDR1
+    );
 
-    let result = unsafe {
-        serdata_ops::from_loaned_sample::<crate::tests::topic::Data>(
-            std::ptr::null(),
-            0,
-            std::ptr::null(),
-            std::ptr::null_mut(),
-            false,
-        )
-    };
-    assert_eq!(result, std::ptr::null_mut(),);
+    crate::internal::ffi::ddsi_sertype_unref(sertype.inner.get_mut());
+    let _ = Box::into_raw(sertype);
+}
 
-    let result = unsafe {
-        serdata_ops::from_psmx::<crate::tests::topic::Data>(std::ptr::null(), std::ptr::null_mut())
-    };
-    assert_eq!(result, std::ptr::null_mut(),);
+/// Cyclone DDS would lose samples if it selected a PSMX plugin for the type,
+/// because they can't be received from one.
+#[test]
+fn test_psmx_plugins_are_not_used() {
+    let ops = crate::internal::sertype::Sertype::<crate::tests::topic::Data>::SERDATA_OPS;
+    assert!(ops.from_loaned_sample.is_none());
+    assert!(ops.from_psmx.is_none());
 }
 
 #[test]
@@ -265,6 +258,7 @@ fn test_serdata_ops_from_keyhash() {
     let mut sertype = Box::new(crate::internal::sertype::Sertype::<Data>::new(
         &type_name,
         topic_has_key,
+        None,
     ));
 
     let key = sample.as_key();
@@ -282,7 +276,7 @@ fn test_serdata_ops_from_keyhash() {
     let result = serdata_ops::from_keyhash_with_mode::<Data>(&sertype, &keyhash, false);
     assert_ne!(result, std::ptr::null_mut());
 
-    let mut serdata =
+    let serdata =
         unsafe { Box::from_raw(result.cast::<crate::internal::serdata::Serdata<Data>>()) };
     assert_eq!(serdata.kind(), crate::internal::serdata::Kind::Key);
     assert_eq!(serdata.key(), &key);
@@ -292,10 +286,10 @@ fn test_serdata_ops_from_keyhash() {
     assert_eq!(serdata.sample(), &Data::from_key(&key));
 
     let result =
-        unsafe { serdata_ops::from_keyhash::<Data>(&raw const sertype.inner, &raw const keyhash) };
+        unsafe { serdata_ops::from_keyhash::<Data>(sertype.inner.get(), &raw const keyhash) };
     assert_ne!(result, std::ptr::null_mut());
 
-    let mut serdata =
+    let serdata =
         unsafe { Box::from_raw(result.cast::<crate::internal::serdata::Serdata<Data>>()) };
     assert_eq!(serdata.kind(), crate::internal::serdata::Kind::Key);
     assert_eq!(serdata.key(), &key);
@@ -309,7 +303,7 @@ fn test_serdata_ops_from_keyhash() {
     };
     *MOCKED_MAX_SERIALIZED_CDR_SIZE.lock().unwrap() = crate::cdr_bounds::CdrSize::Unbounded;
     let result =
-        unsafe { serdata_ops::from_keyhash::<Data>(&raw const sertype.inner, &raw const keyhash) };
+        unsafe { serdata_ops::from_keyhash::<Data>(sertype.inner.get(), &raw const keyhash) };
     assert_eq!(result, std::ptr::null_mut());
 
     let bad_serialization = [0, 0, 0, 101, 0, 0, 0, 102, 0, 0, 0, u8::MAX, 97, 0, 0, 0];
@@ -318,7 +312,7 @@ fn test_serdata_ops_from_keyhash() {
     };
     *MOCKED_MAX_SERIALIZED_CDR_SIZE.lock().unwrap() = crate::cdr_bounds::CdrSize::Bounded(15);
     let result =
-        unsafe { serdata_ops::from_keyhash::<Data>(&raw const sertype.inner, &raw const keyhash) };
+        unsafe { serdata_ops::from_keyhash::<Data>(sertype.inner.get(), &raw const keyhash) };
     assert_eq!(result, std::ptr::null_mut());
 
     let bad_serialization = [0, 0, 0, 101, 0, 0, 0, 102, 0, 0, 0, u8::MAX, 97, 0, 0, 0];
@@ -327,10 +321,10 @@ fn test_serdata_ops_from_keyhash() {
     };
     *MOCKED_MAX_SERIALIZED_CDR_SIZE.lock().unwrap() = crate::cdr_bounds::CdrSize::Unbounded;
     let result =
-        unsafe { serdata_ops::from_keyhash::<Data>(&raw const sertype.inner, &raw const keyhash) };
+        unsafe { serdata_ops::from_keyhash::<Data>(sertype.inner.get(), &raw const keyhash) };
     assert_eq!(result, std::ptr::null_mut());
 
-    crate::internal::ffi::ddsi_sertype_unref(&mut sertype.inner);
+    crate::internal::ffi::ddsi_sertype_unref(sertype.inner.get_mut());
     let _ = Box::into_raw(sertype);
 }
 
@@ -343,6 +337,7 @@ fn test_serdata_ops_untyped_to_sample() {
         crate::internal::sertype::Sertype::<crate::tests::topic::Data>::new(
             &type_name,
             topic_has_key,
+            None,
         ),
     );
 
@@ -354,12 +349,13 @@ fn test_serdata_ops_untyped_to_sample() {
     let serdata = crate::internal::serdata::Serdata::new(
         &sertype,
         crate::sample::SampleOrKeyInner::new_sample(sample.clone()),
-    );
+    )
+    .unwrap();
 
     let result = unsafe {
         serdata_ops::untyped_to_sample::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
-            &raw const serdata.inner,
+            sertype.inner.get(),
+            serdata.inner.get(),
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             std::ptr::null_mut(),
@@ -371,8 +367,8 @@ fn test_serdata_ops_untyped_to_sample() {
         crate::internal::ffi::InternalSample::<crate::tests::topic::Data>::None;
     let result = unsafe {
         serdata_ops::untyped_to_sample::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
-            &raw const serdata.inner,
+            sertype.inner.get(),
+            serdata.inner.get(),
             (&raw mut written_sample).cast(),
             std::ptr::null_mut(),
             std::ptr::null_mut(),
@@ -390,11 +386,12 @@ fn test_serdata_ops_untyped_to_sample() {
     let serdata = crate::internal::serdata::Serdata::new(
         &sertype,
         crate::sample::SampleOrKeyInner::new_key(key),
-    );
+    )
+    .unwrap();
     let result = unsafe {
         serdata_ops::untyped_to_sample::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
-            &raw const serdata.inner,
+            sertype.inner.get(),
+            serdata.inner.get(),
             (&raw mut written_sample).cast(),
             std::ptr::null_mut(),
             std::ptr::null_mut(),
@@ -406,7 +403,7 @@ fn test_serdata_ops_untyped_to_sample() {
         crate::internal::ffi::InternalSample::<crate::tests::topic::Data>::Key(key)
     );
 
-    crate::internal::ffi::ddsi_sertype_unref(&mut sertype.inner);
+    crate::internal::ffi::ddsi_sertype_unref(sertype.inner.get_mut());
     let _ = Box::into_raw(sertype);
 }
 
@@ -419,6 +416,7 @@ fn test_serdata_ops_to_sample() {
         crate::internal::sertype::Sertype::<crate::tests::topic::Data>::new(
             &type_name,
             topic_has_key,
+            None,
         ),
     );
 
@@ -430,11 +428,12 @@ fn test_serdata_ops_to_sample() {
     let serdata = crate::internal::serdata::Serdata::new(
         &sertype,
         crate::sample::SampleOrKeyInner::new_sample(sample.clone()),
-    );
+    )
+    .unwrap();
 
     let result = unsafe {
         serdata_ops::to_sample::<crate::tests::topic::Data>(
-            &raw const serdata.inner,
+            serdata.inner.get(),
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             std::ptr::null_mut(),
@@ -446,7 +445,7 @@ fn test_serdata_ops_to_sample() {
         crate::internal::ffi::InternalSample::<crate::tests::topic::Data>::None;
     let result = unsafe {
         serdata_ops::to_sample::<crate::tests::topic::Data>(
-            &raw const serdata.inner,
+            serdata.inner.get(),
             (&raw mut written_sample).cast(),
             std::ptr::null_mut(),
             std::ptr::null_mut(),
@@ -464,10 +463,11 @@ fn test_serdata_ops_to_sample() {
     let serdata = crate::internal::serdata::Serdata::new(
         &sertype,
         crate::sample::SampleOrKeyInner::new_key(key),
-    );
+    )
+    .unwrap();
     let result = unsafe {
         serdata_ops::to_sample::<crate::tests::topic::Data>(
-            &raw const serdata.inner,
+            serdata.inner.get(),
             (&raw mut written_sample).cast(),
             std::ptr::null_mut(),
             std::ptr::null_mut(),
@@ -479,7 +479,7 @@ fn test_serdata_ops_to_sample() {
         crate::internal::ffi::InternalSample::<crate::tests::topic::Data>::Key(key)
     );
 
-    crate::internal::ffi::ddsi_sertype_unref(&mut sertype.inner);
+    crate::internal::ffi::ddsi_sertype_unref(sertype.inner.get_mut());
     let _ = Box::into_raw(sertype);
 }
 
@@ -492,6 +492,7 @@ fn test_serdata_ops_from_sample() {
         crate::internal::sertype::Sertype::<crate::tests::topic::Data>::new(
             &type_name,
             topic_has_key,
+            None,
         ),
     );
 
@@ -502,7 +503,7 @@ fn test_serdata_ops_from_sample() {
     );
     let serdata = unsafe {
         serdata_ops::from_sample::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             (&raw const sample).cast(),
         )
@@ -515,7 +516,7 @@ fn test_serdata_ops_from_sample() {
     );
     let serdata = unsafe {
         serdata_ops::from_sample::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             (&raw const sample).cast(),
         )
@@ -528,7 +529,7 @@ fn test_serdata_ops_from_sample() {
     );
     let serdata = unsafe {
         serdata_ops::from_sample::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             (&raw const sample).cast(),
         )
@@ -540,7 +541,7 @@ fn test_serdata_ops_from_sample() {
         crate::internal::ffi::InternalSample::<crate::tests::topic::Data>::Key(Default::default());
     let serdata = unsafe {
         serdata_ops::from_sample::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             (&raw const sample).cast(),
         )
@@ -554,7 +555,7 @@ fn test_serdata_ops_from_sample() {
     );
     let serdata = unsafe {
         serdata_ops::from_sample::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             (&raw const sample).cast(),
         )
@@ -565,7 +566,7 @@ fn test_serdata_ops_from_sample() {
     };
     assert_eq!(serdata.kind(), kind);
     assert_eq!(serdata.sample(), &crate::tests::topic::Data::default());
-    crate::internal::ffi::ddsi_serdata_unref(&mut serdata.inner);
+    unsafe { crate::internal::ffi::ddsi_serdata_unref(serdata.inner.get()) };
 
     let kind = crate::internal::serdata::Kind::Data;
     let sample = crate::internal::ffi::InternalSample::<crate::tests::topic::Data>::Sample(
@@ -573,7 +574,7 @@ fn test_serdata_ops_from_sample() {
     );
     let serdata = unsafe {
         serdata_ops::from_sample::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             (&raw const sample).cast(),
         )
@@ -584,7 +585,7 @@ fn test_serdata_ops_from_sample() {
     };
     assert_eq!(serdata.kind(), kind);
     assert_eq!(serdata.sample(), &crate::tests::topic::Data::default());
-    crate::internal::ffi::ddsi_serdata_unref(&mut serdata.inner);
+    unsafe { crate::internal::ffi::ddsi_serdata_unref(serdata.inner.get()) };
 
     let kind = crate::internal::serdata::Kind::Key;
     let sample = crate::internal::ffi::InternalSample::<crate::tests::topic::Data>::KeyRef(
@@ -592,7 +593,7 @@ fn test_serdata_ops_from_sample() {
     );
     let serdata = unsafe {
         serdata_ops::from_sample::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             (&raw const sample).cast(),
         )
@@ -602,14 +603,14 @@ fn test_serdata_ops_from_sample() {
     };
     assert_eq!(serdata.kind(), kind);
     assert_eq!(serdata.key(), &Default::default());
-    crate::internal::ffi::ddsi_serdata_unref(&mut serdata.inner);
+    unsafe { crate::internal::ffi::ddsi_serdata_unref(serdata.inner.get()) };
 
     let kind = crate::internal::serdata::Kind::Key;
     let sample =
         crate::internal::ffi::InternalSample::<crate::tests::topic::Data>::Key(Default::default());
     let serdata = unsafe {
         serdata_ops::from_sample::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             (&raw const sample).cast(),
         )
@@ -619,9 +620,9 @@ fn test_serdata_ops_from_sample() {
     };
     assert_eq!(serdata.kind(), kind);
     assert_eq!(serdata.key(), &Default::default());
-    crate::internal::ffi::ddsi_serdata_unref(&mut serdata.inner);
+    unsafe { crate::internal::ffi::ddsi_serdata_unref(serdata.inner.get()) };
 
-    crate::internal::ffi::ddsi_sertype_unref(&mut sertype.inner);
+    crate::internal::ffi::ddsi_sertype_unref(sertype.inner.get_mut());
     let _ = Box::into_raw(sertype);
 }
 
@@ -634,13 +635,14 @@ fn test_serdata_ops_from_ser() {
         crate::internal::sertype::Sertype::<crate::tests::topic::Data>::new(
             &type_name,
             topic_has_key,
+            None,
         ),
     );
 
     let kind = crate::internal::serdata::Kind::Data;
     let serdata = unsafe {
         serdata_ops::from_ser::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             std::ptr::null(),
             0,
@@ -654,7 +656,7 @@ fn test_serdata_ops_from_ser() {
     };
     let serdata = unsafe {
         serdata_ops::from_ser::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             cyclonedds_sys::ddsi_serdata_kind::MAX,
             &raw const fragment_chain,
             0,
@@ -669,7 +671,7 @@ fn test_serdata_ops_from_ser() {
     let kind = crate::internal::serdata::Kind::Data;
     let serdata = unsafe {
         serdata_ops::from_ser::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             &raw const fragment_chain,
             0,
@@ -684,7 +686,7 @@ fn test_serdata_ops_from_ser() {
     let kind = crate::internal::serdata::Kind::Data;
     let serdata = unsafe {
         serdata_ops::from_ser::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             &raw const fragment_chain,
             0,
@@ -699,7 +701,7 @@ fn test_serdata_ops_from_ser() {
     let kind = crate::internal::serdata::Kind::Data;
     let serdata = unsafe {
         serdata_ops::from_ser::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             &raw const fragment_chain,
             0,
@@ -714,7 +716,7 @@ fn test_serdata_ops_from_ser() {
     let kind = crate::internal::serdata::Kind::Data;
     let serdata = unsafe {
         serdata_ops::from_ser::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             &raw const fragment_chain,
             10,
@@ -732,7 +734,7 @@ fn test_serdata_ops_from_ser() {
     let kind = crate::internal::serdata::Kind::Data;
     let serdata = unsafe {
         serdata_ops::from_ser::<crate::tests::topic::Data>(
-            &raw mut sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             &raw const fragment_chain,
             10,
@@ -751,7 +753,7 @@ fn test_serdata_ops_from_ser() {
     let kind = crate::internal::serdata::Kind::Data;
     let serdata = unsafe {
         serdata_ops::from_ser::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             &raw const fragment_chain,
             10,
@@ -772,7 +774,7 @@ fn test_serdata_ops_from_ser() {
     let kind = crate::internal::serdata::Kind::Data;
     let serdata = unsafe {
         serdata_ops::from_ser::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             &raw const fragment_chain,
             10,
@@ -780,7 +782,7 @@ fn test_serdata_ops_from_ser() {
     };
     assert_eq!(serdata, std::ptr::null_mut());
 
-    crate::internal::ffi::ddsi_sertype_unref(&mut sertype.inner);
+    crate::internal::ffi::ddsi_sertype_unref(sertype.inner.get_mut());
     let _ = Box::into_raw(sertype);
 }
 
@@ -795,6 +797,7 @@ fn test_serdata_ops_from_ser_iov() {
         crate::internal::sertype::Sertype::<crate::tests::topic::Data>::new(
             &type_name,
             topic_has_key,
+            None,
         ),
     );
 
@@ -805,7 +808,7 @@ fn test_serdata_ops_from_ser_iov() {
 
     let serdata = unsafe {
         serdata_ops::from_ser_iov::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             containers_len,
             containers.as_ptr(),
@@ -820,7 +823,7 @@ fn test_serdata_ops_from_ser_iov() {
 
     let serdata = unsafe {
         serdata_ops::from_ser_iov::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             cyclonedds_sys::ddsi_serdata_kind::MAX,
             containers_len,
             containers.as_ptr(),
@@ -855,7 +858,7 @@ fn test_serdata_ops_from_ser_iov() {
 
     let serdata = unsafe {
         serdata_ops::from_ser_iov::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             containers_len,
             containers.as_ptr(),
@@ -866,7 +869,7 @@ fn test_serdata_ops_from_ser_iov() {
     let serdata = unsafe {
         &mut *(serdata.cast::<crate::internal::serdata::Serdata<crate::tests::topic::Data>>())
     };
-    crate::internal::ffi::ddsi_serdata_unref(&mut serdata.inner);
+    unsafe { crate::internal::ffi::ddsi_serdata_unref(serdata.inner.get()) };
     for container in containers {
         let base = container.iov_base;
         let len = container.iov_len as usize;
@@ -904,7 +907,7 @@ fn test_serdata_ops_from_ser_iov() {
 
     let serdata = unsafe {
         serdata_ops::from_ser_iov::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             containers_len,
             containers.as_ptr(),
@@ -915,7 +918,7 @@ fn test_serdata_ops_from_ser_iov() {
     let serdata = unsafe {
         &mut *(serdata.cast::<crate::internal::serdata::Serdata<crate::tests::topic::Data>>())
     };
-    crate::internal::ffi::ddsi_serdata_unref(&mut serdata.inner);
+    unsafe { crate::internal::ffi::ddsi_serdata_unref(serdata.inner.get()) };
     for container in containers {
         let base = container.iov_base;
         let len = container.iov_len as usize;
@@ -953,7 +956,7 @@ fn test_serdata_ops_from_ser_iov() {
 
     let serdata = unsafe {
         serdata_ops::from_ser_iov::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             containers_len,
             containers.as_ptr(),
@@ -964,7 +967,7 @@ fn test_serdata_ops_from_ser_iov() {
     let serdata = unsafe {
         &mut *(serdata.cast::<crate::internal::serdata::Serdata<crate::tests::topic::Data>>())
     };
-    crate::internal::ffi::ddsi_serdata_unref(&mut serdata.inner);
+    unsafe { crate::internal::ffi::ddsi_serdata_unref(serdata.inner.get()) };
     for container in containers {
         let base = container.iov_base;
         let len = container.iov_len as usize;
@@ -1002,7 +1005,7 @@ fn test_serdata_ops_from_ser_iov() {
 
     let serdata = unsafe {
         serdata_ops::from_ser_iov::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             containers_len,
             containers.as_ptr(),
@@ -1043,7 +1046,7 @@ fn test_serdata_ops_from_ser_iov() {
 
     let serdata = unsafe {
         serdata_ops::from_ser_iov::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             containers_len,
             containers.as_ptr(),
@@ -1054,7 +1057,7 @@ fn test_serdata_ops_from_ser_iov() {
     let serdata = unsafe {
         &mut *(serdata.cast::<crate::internal::serdata::Serdata<crate::tests::topic::Data>>())
     };
-    crate::internal::ffi::ddsi_serdata_unref(&mut serdata.inner);
+    unsafe { crate::internal::ffi::ddsi_serdata_unref(serdata.inner.get()) };
     for container in containers {
         let base = container.iov_base;
         let len = container.iov_len as usize;
@@ -1097,7 +1100,7 @@ fn test_serdata_ops_from_ser_iov() {
 
     let serdata = unsafe {
         serdata_ops::from_ser_iov::<crate::tests::topic::Data>(
-            &raw mut sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             containers_len,
             containers.as_ptr(),
@@ -1108,7 +1111,7 @@ fn test_serdata_ops_from_ser_iov() {
     let serdata = unsafe {
         &mut *(serdata.cast::<crate::internal::serdata::Serdata<crate::tests::topic::Data>>())
     };
-    crate::internal::ffi::ddsi_serdata_unref(&mut serdata.inner);
+    unsafe { crate::internal::ffi::ddsi_serdata_unref(serdata.inner.get()) };
     for container in containers {
         let base = container.iov_base;
         let len = container.iov_len as usize;
@@ -1147,7 +1150,7 @@ fn test_serdata_ops_from_ser_iov() {
 
     let serdata = unsafe {
         serdata_ops::from_ser_iov::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             containers_len,
             containers.as_ptr(),
@@ -1158,7 +1161,7 @@ fn test_serdata_ops_from_ser_iov() {
     let serdata = unsafe {
         &mut *(serdata.cast::<crate::internal::serdata::Serdata<crate::tests::topic::Data>>())
     };
-    crate::internal::ffi::ddsi_serdata_unref(&mut serdata.inner);
+    unsafe { crate::internal::ffi::ddsi_serdata_unref(serdata.inner.get()) };
     for container in containers {
         let base = container.iov_base;
         let len = container.iov_len as usize;
@@ -1192,7 +1195,7 @@ fn test_serdata_ops_from_ser_iov() {
 
     let serdata = unsafe {
         serdata_ops::from_ser_iov::<crate::tests::topic::Data>(
-            &raw mut sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             containers_len,
             containers.as_ptr(),
@@ -1234,7 +1237,7 @@ fn test_serdata_ops_from_ser_iov() {
 
     let serdata = unsafe {
         serdata_ops::from_ser_iov::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             containers_len,
             containers.as_ptr(),
@@ -1276,7 +1279,7 @@ fn test_serdata_ops_from_ser_iov() {
 
     let serdata = unsafe {
         serdata_ops::from_ser_iov::<crate::tests::topic::Data>(
-            &raw mut sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             containers_len,
             containers.as_ptr(),
@@ -1318,7 +1321,7 @@ fn test_serdata_ops_from_ser_iov() {
 
     let serdata = unsafe {
         serdata_ops::from_ser_iov::<crate::tests::topic::Data>(
-            &raw mut sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             containers_len,
             containers.as_ptr(),
@@ -1343,16 +1346,19 @@ fn test_serdata_ops_from_ser_iov() {
         y: 202,
         message: "hello".to_string(),
     };
-    let mut serdata = Box::new(crate::internal::serdata::Serdata::new(
-        &sertype,
-        crate::sample::SampleOrKeyInner::new_sample(sample.clone()),
-    ));
+    let serdata = Box::new(
+        crate::internal::serdata::Serdata::new(
+            &sertype,
+            crate::sample::SampleOrKeyInner::new_sample(sample.clone()),
+        )
+        .unwrap(),
+    );
 
     let mut container = cyclonedds_sys::ddsrt_iovec_t::default();
 
     let result = unsafe {
         serdata_ops::to_ser_ref::<crate::tests::topic::Data>(
-            &raw mut serdata.inner,
+            serdata.inner.get(),
             usize::MAX,
             22,
             &raw mut container,
@@ -1366,17 +1372,32 @@ fn test_serdata_ops_from_ser_iov() {
         y: 202,
         message: "hello".to_string(),
     };
-    let mut serdata = Box::new(crate::internal::serdata::Serdata::new(
-        &sertype,
-        crate::sample::SampleOrKeyInner::new_sample(sample.clone()),
-    ));
+    let serdata = Box::new(
+        crate::internal::serdata::Serdata::new(
+            &sertype,
+            crate::sample::SampleOrKeyInner::new_sample(sample.clone()),
+        )
+        .unwrap(),
+    );
 
     let mut container = cyclonedds_sys::ddsrt_iovec_t::default();
 
     let result = unsafe {
         serdata_ops::to_ser_ref::<crate::tests::topic::Data>(
-            &raw mut serdata.inner,
+            serdata.inner.get(),
             22,
+            22,
+            &raw mut container,
+        )
+    };
+
+    // The sample ends after 22 bytes.
+    assert_eq!(result, std::ptr::null_mut());
+
+    let result = unsafe {
+        serdata_ops::to_ser_ref::<crate::tests::topic::Data>(
+            serdata.inner.get(),
+            0,
             22,
             &raw mut container,
         )
@@ -1384,7 +1405,7 @@ fn test_serdata_ops_from_ser_iov() {
 
     assert_ne!(result, std::ptr::null_mut());
 
-    crate::internal::ffi::ddsi_sertype_unref(&mut sertype.inner);
+    crate::internal::ffi::ddsi_sertype_unref(sertype.inner.get_mut());
     let _ = Box::into_raw(sertype);
 }
 
@@ -1399,6 +1420,7 @@ fn test_to_ser_ref_fragments() {
         crate::internal::sertype::Sertype::<crate::tests::topic::Data>::new(
             &name,
             crate::tests::topic::Data::IS_KEYED,
+            None,
         ),
     );
 
@@ -1411,14 +1433,18 @@ fn test_to_ser_ref_fragments() {
         let mut expected = byteorder::NativeEndian::cdr_header().to_vec();
         expected.extend(cdr_encoding::to_vec::<_, byteorder::NativeEndian>(&sample).unwrap());
         assert_ne!(expected.len() % 4, 0);
-        expected.resize(expected.len().next_multiple_of(4), 0);
+        let length = expected.len();
+        expected.resize(length.next_multiple_of(4), 0);
 
         // Exercise padding both before and after the serialized buffer is cached.
         for last_fragment_first in [false, true] {
-            let mut serdata = Box::new(crate::internal::serdata::Serdata::new(
-                &sertype,
-                SampleOrKeyInner::new_sample(sample.clone()),
-            ));
+            let serdata = Box::new(
+                crate::internal::serdata::Serdata::new(
+                    &sertype,
+                    SampleOrKeyInner::new_sample(sample.clone()),
+                )
+                .unwrap(),
+            );
             let mut offsets: Vec<_> = (0..expected.len()).step_by(FRAGMENT_SIZE).collect();
             if last_fragment_first {
                 offsets.reverse();
@@ -1428,7 +1454,7 @@ fn test_to_ser_ref_fragments() {
                 let mut container = cyclonedds_sys::ddsrt_iovec_t::default();
                 let result = unsafe {
                     serdata_ops::to_ser_ref::<crate::tests::topic::Data>(
-                        &raw mut serdata.inner,
+                        serdata.inner.get(),
                         offset,
                         size,
                         &raw mut container,
@@ -1439,6 +1465,11 @@ fn test_to_ser_ref_fragments() {
                 let bytes =
                     unsafe { std::slice::from_raw_parts(container.iov_base.cast::<u8>(), size) };
                 assert_eq!(bytes, &expected[offset..offset + size]);
+                // The padding must not affect the size that is announced.
+                let size = unsafe {
+                    serdata_ops::get_size::<crate::tests::topic::Data>(serdata.inner.get())
+                };
+                assert_eq!(size as usize, length);
                 unsafe {
                     serdata_ops::to_ser_unref::<crate::tests::topic::Data>(
                         result,
@@ -1449,7 +1480,148 @@ fn test_to_ser_ref_fragments() {
         }
     }
 
-    crate::internal::ffi::ddsi_sertype_unref(&mut sertype.inner);
+    crate::internal::ffi::ddsi_sertype_unref(sertype.inner.get_mut());
+    let _ = Box::into_raw(sertype);
+}
+
+/// Cyclone DDS can use a sample in multiple threads at the same time.
+#[test]
+fn test_concurrent_access_to_serialized_sample() {
+    use crate::internal::traits::CdrHeader;
+    use crate::tests::topic::Data;
+
+    const THREADS: usize = 8;
+
+    /// Cyclone DDS shares pointers without considering `Send`.
+    #[derive(Clone, Copy)]
+    struct Shared(*const cyclonedds_sys::ddsi_serdata);
+    // SAFETY: The pointer remains valid while the threads use it. It is only
+    // released after the scope in which they are created has ended, which waits
+    // for all of them. The threads only use it for operations that Cyclone DDS
+    // also calls concurrently, and `Data` can be shared between threads.
+    unsafe impl Send for Shared {}
+    impl Shared {
+        const fn get(self) -> *const cyclonedds_sys::ddsi_serdata {
+            self.0
+        }
+    }
+
+    let mut sertype = Box::new(crate::internal::sertype::Sertype::<Data>::new(
+        c"Data",
+        Data::IS_KEYED,
+        None,
+    ));
+    let sample = Data {
+        x: 1,
+        y: 2,
+        message: "abcd".into(),
+    };
+    let mut expected = byteorder::NativeEndian::cdr_header().to_vec();
+    expected.extend(cdr_encoding::to_vec::<_, byteorder::NativeEndian>(&sample).unwrap());
+    let length = expected.len();
+    assert!(!length.is_multiple_of(4));
+    expected.resize(length.next_multiple_of(4), 0);
+
+    for sample in [
+        SampleOrKeyInner::new_sample(sample.clone()),
+        SampleOrKeyInner::new_key(sample.as_key()),
+    ] {
+        let is_key = matches!(sample, SampleOrKeyInner::Key { .. });
+        let serdata = Box::into_raw(Box::new(
+            crate::internal::serdata::Serdata::new(&sertype, sample).unwrap(),
+        ));
+        let shared = Shared(serdata.cast());
+        let barrier = std::sync::Barrier::new(THREADS);
+        std::thread::scope(|scope| {
+            for _ in 0..THREADS {
+                let barrier = &barrier;
+                let expected = &expected;
+                scope.spawn(move || {
+                    let serdata = shared.get();
+                    barrier.wait();
+                    let size = unsafe { serdata_ops::get_size::<Data>(serdata) } as usize;
+                    let padded = size.next_multiple_of(4);
+                    let mut container = cyclonedds_sys::ddsrt_iovec_t::default();
+                    let reference = unsafe {
+                        serdata_ops::to_ser_ref::<Data>(serdata, 0, padded, &raw mut container)
+                    };
+                    assert!(!reference.is_null());
+                    let mut output = InternalSample::<Data>::None;
+                    assert!(unsafe {
+                        serdata_ops::to_sample::<Data>(
+                            serdata,
+                            (&raw mut output).cast(),
+                            std::ptr::null_mut(),
+                            std::ptr::null_mut(),
+                        )
+                    });
+                    if !is_key {
+                        assert_eq!(size, length);
+                        let data = unsafe {
+                            std::slice::from_raw_parts(container.iov_base.cast::<u8>(), padded)
+                        };
+                        assert_eq!(data, expected.as_slice());
+                    }
+                    unsafe {
+                        serdata_ops::to_ser_unref::<Data>(reference, &raw const container);
+                    }
+                });
+            }
+        });
+
+        // All of the threads have finished, so there are no other pointers left.
+        let mut serdata = unsafe { Box::from_raw(serdata) };
+        assert_eq!(
+            serdata.inner.get_mut().refc.v,
+            1,
+            "all of the references are released"
+        );
+    }
+
+    ddsi_sertype_unref(sertype.inner.get_mut());
+    let _ = Box::into_raw(sertype);
+}
+
+/// Cyclone DDS copies the header and the payload separately into a loan.
+#[test]
+fn test_serialized_sample_can_be_copied() {
+    use crate::tests::topic::Data;
+
+    let mut sertype = Box::new(crate::internal::sertype::Sertype::<Data>::new(
+        c"Data",
+        Data::IS_KEYED,
+        None,
+    ));
+    let serdata = crate::internal::serdata::Serdata::new(
+        &sertype,
+        SampleOrKeyInner::new_sample(Data::default()),
+    )
+    .unwrap();
+    let copy = |offset, size| {
+        let mut buffer = vec![0xff_u8; size + 1];
+        unsafe {
+            serdata_ops::to_ser::<Data>(
+                serdata.inner.get(),
+                offset,
+                size,
+                buffer.as_mut_ptr().cast(),
+            );
+        }
+        // Nothing is written after the end of the buffer.
+        assert_eq!(buffer.pop(), Some(0xff));
+        buffer
+    };
+
+    let serialized = serdata.serialized().unwrap();
+    let (header, payload) = serialized.split_at(4);
+    assert_eq!(copy(0, header.len()), header);
+    assert_eq!(copy(header.len(), payload.len()), payload);
+    // An invalid request must not leave the buffer uninitialized.
+    assert_eq!(copy(serialized.len(), 8), [0; 8]);
+    assert_eq!(copy(usize::MAX, 1), [0]);
+
+    drop(serdata);
+    ddsi_sertype_unref(sertype.inner.get_mut());
     let _ = Box::into_raw(sertype);
 }
 
@@ -1462,6 +1634,7 @@ fn test_sertype_ops_realloc_samples() {
         crate::internal::sertype::Sertype::<crate::tests::topic::Data>::new(
             &type_name,
             topic_has_key,
+            None,
         ),
     );
 
@@ -1473,7 +1646,7 @@ fn test_sertype_ops_realloc_samples() {
     unsafe {
         sertype_ops::realloc_samples::<crate::tests::topic::Data>(
             pointers.as_mut_ptr(),
-            &raw const sertype.inner,
+            sertype.inner.get(),
             old_samples,
             old_count,
             new_count,
@@ -1492,7 +1665,7 @@ fn test_sertype_ops_realloc_samples() {
 
     unsafe {
         sertype_ops::free_samples::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             pointers.as_mut_ptr(),
             pointers.len(),
             cyclonedds_sys::DDS_FREE_ALL_BIT as cyclonedds_sys::dds_free_op_t,
@@ -1518,7 +1691,7 @@ fn test_sertype_ops_realloc_samples() {
     unsafe {
         sertype_ops::realloc_samples::<crate::tests::topic::Data>(
             pointers.as_mut_ptr(),
-            &raw const sertype.inner,
+            sertype.inner.get(),
             old_samples.as_mut_ptr().cast(),
             old_count,
             new_count,
@@ -1537,7 +1710,7 @@ fn test_sertype_ops_realloc_samples() {
 
     unsafe {
         sertype_ops::free_samples::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             pointers.as_mut_ptr(),
             pointers.len(),
             cyclonedds_sys::DDS_FREE_ALL_BIT as cyclonedds_sys::dds_free_op_t,
@@ -1563,7 +1736,7 @@ fn test_sertype_ops_realloc_samples() {
     unsafe {
         sertype_ops::realloc_samples::<crate::tests::topic::Data>(
             pointers.as_mut_ptr(),
-            &raw const sertype.inner,
+            sertype.inner.get(),
             old_samples.as_mut_ptr().cast(),
             old_count,
             new_count,
@@ -1592,7 +1765,7 @@ fn test_sertype_ops_realloc_samples() {
 
     unsafe {
         sertype_ops::free_samples::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             pointers.as_mut_ptr(),
             pointers.len(),
             cyclonedds_sys::DDS_FREE_ALL_BIT as cyclonedds_sys::dds_free_op_t,
@@ -1618,7 +1791,7 @@ fn test_sertype_ops_realloc_samples() {
     unsafe {
         sertype_ops::realloc_samples::<crate::tests::topic::Data>(
             pointers.as_mut_ptr(),
-            &raw const sertype.inner,
+            sertype.inner.get(),
             old_samples.as_mut_ptr().cast(),
             old_count,
             new_count,
@@ -1637,7 +1810,7 @@ fn test_sertype_ops_realloc_samples() {
 
     unsafe {
         sertype_ops::free_samples::<crate::tests::topic::Data>(
-            &raw mut sertype.inner,
+            sertype.inner.get(),
             pointers.as_mut_ptr(),
             pointers.len(),
             cyclonedds_sys::DDS_FREE_ALL_BIT as cyclonedds_sys::dds_free_op_t,
@@ -1658,7 +1831,7 @@ fn test_sertype_ops_realloc_samples() {
     unsafe {
         sertype_ops::realloc_samples::<crate::tests::topic::Data>(
             pointers.as_mut_ptr(),
-            &raw mut sertype.inner,
+            sertype.inner.get(),
             old_samples.as_mut_ptr().cast(),
             old_count,
             new_count,
@@ -1677,14 +1850,14 @@ fn test_sertype_ops_realloc_samples() {
 
     unsafe {
         sertype_ops::free_samples::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             pointers.as_mut_ptr(),
             pointers.len(),
             cyclonedds_sys::DDS_FREE_ALL_BIT as cyclonedds_sys::dds_free_op_t,
         );
     }
 
-    crate::internal::ffi::ddsi_sertype_unref(&mut sertype.inner);
+    crate::internal::ffi::ddsi_sertype_unref(sertype.inner.get_mut());
     let _ = Box::into_raw(sertype);
 }
 
@@ -1697,6 +1870,7 @@ fn test_sertype_ops_free_samples_unknown_free_operation() {
         crate::internal::sertype::Sertype::<crate::tests::topic::Data>::new(
             &type_name,
             topic_has_key,
+            None,
         ),
     );
 
@@ -1708,7 +1882,7 @@ fn test_sertype_ops_free_samples_unknown_free_operation() {
     unsafe {
         sertype_ops::realloc_samples::<crate::tests::topic::Data>(
             pointers.as_mut_ptr(),
-            &raw const sertype.inner,
+            sertype.inner.get(),
             old_samples,
             old_count,
             new_count,
@@ -1727,7 +1901,7 @@ fn test_sertype_ops_free_samples_unknown_free_operation() {
 
     unsafe {
         sertype_ops::free_samples::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             pointers.as_mut_ptr(),
             pointers.len(),
             !(cyclonedds_sys::DDS_FREE_ALL_BIT | cyclonedds_sys::DDS_FREE_CONTENTS_BIT)
@@ -1737,180 +1911,14 @@ fn test_sertype_ops_free_samples_unknown_free_operation() {
 
     unsafe {
         sertype_ops::free_samples::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
+            sertype.inner.get(),
             pointers.as_mut_ptr(),
             pointers.len(),
             cyclonedds_sys::DDS_FREE_ALL_BIT as cyclonedds_sys::dds_free_op_t,
         );
     }
 
-    crate::internal::ffi::ddsi_sertype_unref(&mut sertype.inner);
-    let _ = Box::into_raw(sertype);
-}
-
-#[test]
-fn test_sertype_ops_serialize_into() {
-    use crate::internal::traits::CdrHeader;
-
-    let type_name =
-        std::ffi::CString::new(crate::tests::topic::Data::dds_type_name().as_ref()).unwrap();
-    let topic_has_key = crate::tests::topic::Data::IS_KEYED;
-    let mut sertype = Box::new(
-        crate::internal::sertype::Sertype::<crate::tests::topic::Data>::new(
-            &type_name,
-            topic_has_key,
-        ),
-    );
-
-    let mut destination_buffer: Vec<u8> = Vec::new();
-    let result = unsafe {
-        sertype_ops::serialize_into::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
-            cyclonedds_sys::ddsi_serdata_kind::MAX,
-            std::ptr::null(),
-            destination_buffer.as_mut_ptr().cast(),
-            destination_buffer.len(),
-        )
-    };
-    assert!(!result);
-
-    let mut sample = crate::internal::ffi::InternalSample::<crate::tests::topic::Data>::None;
-    let mut destination_buffer: Vec<u8> =
-        vec![0; crate::internal::ffi::serdata_ops::DDSI_RTPS_HEADER_SIZE];
-    let kind = crate::internal::serdata::Kind::Data;
-    let result = unsafe {
-        sertype_ops::serialize_into::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
-            kind.into(),
-            (&raw mut sample).cast(),
-            destination_buffer.as_mut_ptr().cast(),
-            destination_buffer.len(),
-        )
-    };
-    assert!(!result);
-
-    let mut sample = crate::internal::ffi::InternalSample::<crate::tests::topic::Data>::None;
-    let mut destination_buffer: Vec<u8> =
-        vec![0; crate::internal::ffi::serdata_ops::DDSI_RTPS_HEADER_SIZE];
-    let kind = crate::internal::serdata::Kind::Data;
-    let result = unsafe {
-        sertype_ops::serialize_into::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
-            kind.into(),
-            (&raw mut sample).cast(),
-            destination_buffer.as_mut_ptr().cast(),
-            destination_buffer.len(),
-        )
-    };
-    assert!(!result);
-
-    let mut sample = crate::internal::ffi::InternalSample::<crate::tests::topic::Data>::Sample(
-        crate::tests::topic::Data::default(),
-    );
-    let mut destination_buffer: Vec<u8> =
-        vec![0; crate::internal::ffi::serdata_ops::DDSI_RTPS_HEADER_SIZE];
-    let kind = crate::internal::serdata::Kind::Data;
-    let result = unsafe {
-        sertype_ops::serialize_into::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
-            kind.into(),
-            (&raw mut sample).cast(),
-            destination_buffer.as_mut_ptr().cast(),
-            destination_buffer.len(),
-        )
-    };
-    assert!(!result);
-
-    let mut sample =
-        crate::internal::ffi::InternalSample::<crate::tests::topic::Data>::Key(Default::default());
-    let mut destination_buffer: Vec<u8> =
-        vec![0; crate::internal::ffi::serdata_ops::DDSI_RTPS_HEADER_SIZE];
-    let kind = crate::internal::serdata::Kind::Key;
-    let result = unsafe {
-        sertype_ops::serialize_into::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
-            kind.into(),
-            (&raw mut sample).cast(),
-            destination_buffer.as_mut_ptr().cast(),
-            destination_buffer.len(),
-        )
-    };
-    assert!(!result);
-
-    let mut destination_buffer: Vec<u8> =
-        vec![0; crate::internal::ffi::serdata_ops::DDSI_RTPS_HEADER_SIZE];
-    let kind = crate::internal::serdata::Kind::Key;
-    let result = unsafe {
-        sertype_ops::serialize_into::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
-            kind.into(),
-            std::ptr::null(),
-            destination_buffer.as_mut_ptr().cast(),
-            destination_buffer.len(),
-        )
-    };
-    assert!(!result);
-
-    let sample = crate::tests::topic::Data::default();
-    let mut serialized: Vec<_> = byteorder::NativeEndian::cdr_header()
-        .into_iter()
-        .chain(vec![0; 13])
-        .collect();
-    cdr_encoding::to_writer::<_, byteorder::NativeEndian, _>(
-        &mut serialized[DDSI_RTPS_HEADER_SIZE..],
-        &sample,
-    )
-    .unwrap();
-
-    let mut internal_sample =
-        crate::internal::ffi::InternalSample::<crate::tests::topic::Data>::Sample(sample);
-
-    let mut destination_buffer: Vec<u8> =
-        vec![0; crate::internal::ffi::serdata_ops::DDSI_RTPS_HEADER_SIZE + 13];
-    let kind = crate::internal::serdata::Kind::Data;
-    let result = unsafe {
-        sertype_ops::serialize_into::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
-            kind.into(),
-            (&raw mut internal_sample).cast(),
-            destination_buffer.as_mut_ptr().cast(),
-            destination_buffer.len(),
-        )
-    };
-    assert!(result);
-    assert_eq!(serialized, destination_buffer);
-
-    let key = (100, 100);
-
-    let mut serialized: Vec<_> = byteorder::NativeEndian::cdr_header()
-        .into_iter()
-        .chain(vec![0; 8])
-        .collect();
-    cdr_encoding::to_writer::<_, byteorder::NativeEndian, _>(
-        &mut serialized[DDSI_RTPS_HEADER_SIZE..],
-        &key,
-    )
-    .unwrap();
-
-    let mut internal_key =
-        crate::internal::ffi::InternalSample::<crate::tests::topic::Data>::Key(key);
-
-    let mut destination_buffer: Vec<u8> =
-        vec![0; crate::internal::ffi::serdata_ops::DDSI_RTPS_HEADER_SIZE + 8];
-    let kind = crate::internal::serdata::Kind::Key;
-    let result = unsafe {
-        sertype_ops::serialize_into::<crate::tests::topic::Data>(
-            &raw const sertype.inner,
-            kind.into(),
-            (&raw mut internal_key).cast(),
-            destination_buffer.as_mut_ptr().cast(),
-            destination_buffer.len(),
-        )
-    };
-    assert!(result);
-    assert_eq!(serialized, destination_buffer);
-
-    crate::internal::ffi::ddsi_sertype_unref(&mut sertype.inner);
+    crate::internal::ffi::ddsi_sertype_unref(sertype.inner.get_mut());
     let _ = Box::into_raw(sertype);
 }
 
@@ -1952,6 +1960,7 @@ fn test_from_ser_iov_with_msg_iovlen_t_out_of_bounds() {
         crate::internal::sertype::Sertype::<crate::tests::topic::Data>::new(
             &type_name,
             topic_has_key,
+            None,
         ),
     );
 
@@ -1961,7 +1970,7 @@ fn test_from_ser_iov_with_msg_iovlen_t_out_of_bounds() {
     let containers_len: i32 = -1;
     let serdata = unsafe {
         serdata_ops::from_ser_iov::<crate::tests::topic::Data>(
-            &raw mut sertype.inner,
+            sertype.inner.get(),
             kind.into(),
             containers_len,
             std::ptr::null_mut(),
@@ -1970,6 +1979,118 @@ fn test_from_ser_iov_with_msg_iovlen_t_out_of_bounds() {
     };
     assert_eq!(serdata, std::ptr::null_mut());
 
-    crate::internal::ffi::ddsi_sertype_unref(&mut sertype.inner);
+    crate::internal::ffi::ddsi_sertype_unref(sertype.inner.get_mut());
     let _ = Box::into_raw(sertype);
+}
+
+/// Returns the data representations of a `QoS` object.
+pub fn data_representation(
+    qos: &cyclonedds_sys::dds_qos_t,
+) -> Vec<cyclonedds_sys::dds_data_representation_id_t> {
+    let mut count = 0;
+    let mut values = std::ptr::null_mut();
+    unsafe {
+        assert!(cyclonedds_sys::dds_qget_data_representation(
+            qos,
+            &raw mut count,
+            &raw mut values
+        ));
+        let result = std::slice::from_raw_parts(values, count as usize).to_vec();
+        cyclonedds_sys::dds_free(values.cast());
+        result
+    }
+}
+
+/// Returns the type consistency enforcement policy of a `QoS` object.
+pub fn type_consistency(
+    qos: &cyclonedds_sys::dds_qos_t,
+) -> cyclonedds_sys::dds_type_consistency_enforcement_qospolicy {
+    let mut result = cyclonedds_sys::dds_type_consistency_enforcement_qospolicy::default();
+    unsafe {
+        assert!(cyclonedds_sys::dds_qget_type_consistency(
+            qos,
+            &raw mut result.kind,
+            &raw mut result.ignore_sequence_bounds,
+            &raw mut result.ignore_string_bounds,
+            &raw mut result.ignore_member_names,
+            &raw mut result.prevent_type_widening,
+            &raw mut result.force_type_validation,
+        ));
+    }
+    result
+}
+
+/// A derived sertype borrows from its base and keeps it alive.
+#[test]
+fn test_derived_sertypes_borrow_from_their_base() {
+    use crate::Topicable;
+    use crate::internal::ffi::ddsi_sertype_unref;
+    use crate::internal::sertype::Sertype;
+    use crate::internal::type_support::TypeSupport;
+    use crate::xtypes::Version;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Topicable, Serialize, Deserialize, Clone, Debug, Default)]
+    #[dds(extensibility = "final")]
+    struct Described {
+        #[dds(key)]
+        id: i32,
+    }
+
+    let domain = crate::Domain::new(crate::tests::domain::unique_id()).unwrap();
+    let participant = crate::Participant::new(&domain).unwrap();
+    let ty = Described::type_description().unwrap().unwrap();
+    let type_support = TypeSupport::new::<Described>(participant.inner, ty).unwrap();
+    let mut base = Box::new(Sertype::<Described>::new(c"Type", true, Some(type_support)));
+    let shared = base.shared_type_support().unwrap();
+    let base_version = base.version;
+    let base_ptr = base.inner.get().cast_const();
+    let derive = |representation| unsafe {
+        sertype_ops::derive_sertype::<Described>(
+            base_ptr,
+            representation,
+            cyclonedds_sys::dds_type_consistency_enforcement_qospolicy::default(),
+        )
+    };
+
+    let [same, other] = match base_version {
+        Version::Xcdr1 => [0, 2],
+        Version::Xcdr2 => [2, 0],
+    };
+    assert_eq!(derive(same).cast_const(), base_ptr);
+
+    let derived = derive(other).cast::<Sertype<Described>>();
+    let derived = unsafe { &mut *derived };
+    assert_ne!(derived.version, base_version);
+    assert_eq!(derived.inner.get_mut().base_sertype, base_ptr);
+    assert_eq!(derived.inner.get_mut().flags_refc.v, 0);
+    assert_eq!(base.inner.get_mut().flags_refc.v, 2);
+    assert_eq!(
+        derived.inner.get_mut().type_name,
+        base.inner.get_mut().type_name
+    );
+    assert_eq!(derived.inner.get_mut().ops, base.inner.get_mut().ops);
+    assert_eq!(
+        derived.inner.get_mut().serdata_ops,
+        base.inner.get_mut().serdata_ops
+    );
+    assert_eq!(
+        derived.inner.get_mut().has_key(),
+        base.inner.get_mut().has_key()
+    );
+    assert_eq!(
+        derived.inner.get_mut().data_type_props,
+        base.inner.get_mut().data_type_props
+    );
+    // The type support is borrowed, i.e. only `base` and `shared` own it.
+    assert_eq!(derived.type_support, base.type_support);
+    assert_eq!(std::sync::Arc::strong_count(&shared), 2);
+
+    // The base is released together with the last sertype that is derived from it.
+    unsafe { cyclonedds_sys::ddsi_sertype_ref(derived.inner.get()) };
+    ddsi_sertype_unref(base.inner.get_mut());
+    let _ = Box::into_raw(base);
+    assert_eq!(std::sync::Arc::strong_count(&shared), 2);
+    ddsi_sertype_unref(derived.inner.get_mut());
+    assert_eq!(std::sync::Arc::strong_count(&shared), 1);
 }

@@ -17,8 +17,11 @@
 //!
 //! **Use at your own risk.**
 
+pub(crate) mod cdr;
+pub mod codec_error;
 pub mod ffi;
 pub mod key_hash;
 pub mod serdata;
 pub mod sertype;
 pub mod traits;
+pub mod type_support;
