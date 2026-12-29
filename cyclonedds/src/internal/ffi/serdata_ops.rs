@@ -347,19 +347,30 @@ where
     }
 }
 
-/// TODO Unimplemented.
+/// Copies a part of the serialized sample to the provided buffer.
+///
+/// The buffer is filled with zeros if the part does not exist, because this
+/// operation can't return an error.
+///
 /// ## Safety
+/// - `serdata` must be a non-null pointer to a fully-initialized [`Serdata`].
+/// - `buffer` must be valid for writes of `size` bytes.
 pub unsafe extern "C" fn to_ser<T>(
     serdata: *const cyclonedds_sys::ddsi_serdata,
-    a: usize,
-    b: usize,
-    c: *mut std::ffi::c_void,
-) {
-    let args = (serdata, a, b, c);
-    eprintln!(
-        "serdata_ops::to_ser<{}>({args:?})",
-        std::any::type_name::<T>()
-    );
+    offset: usize,
+    size: usize,
+    buffer: *mut std::ffi::c_void,
+) where
+    T: crate::Topicable,
+{
+    let serdata = unsafe { &*serdata.cast::<Serdata<T>>() };
+    let buffer = buffer.cast::<u8>();
+
+    // The buffer may be uninitialized, so there must not be a reference to it.
+    match serdata.fragment(offset, size) {
+        Some(fragment) => unsafe { buffer.copy_from_nonoverlapping(fragment.as_ptr(), size) },
+        None => unsafe { buffer.write_bytes(0, size) },
+    }
 }
 
 /// Write the serialized bytes of a sample to the provided
@@ -603,43 +614,4 @@ pub unsafe extern "C" fn get_keyhash<T>(
     if let Some(KeyHash(value)) = result {
         keyhash.value = value;
     }
-}
-
-/// TODO Unimplemented.
-/// ## Safety
-pub unsafe extern "C" fn from_loaned_sample<T>(
-    sertype: *const cyclonedds_sys::ddsi_sertype,
-    a: cyclonedds_sys::ddsi_serdata_kind,
-    b: *const std::ffi::c_char,
-    c: *mut cyclonedds_sys::dds_loaned_sample,
-    d: bool,
-) -> *mut cyclonedds_sys::ddsi_serdata
-where
-    T: crate::Topicable,
-{
-    let args = (sertype, a, b, c, d);
-    eprintln!(
-        "serdata_ops::from_loaned_sample<{}>({args:?})",
-        std::any::type_name::<T>()
-    );
-    std::ptr::null_mut()
-}
-
-/// TODO Unimplemented.
-/// ## Safety
-pub unsafe extern "C" fn from_psmx<T>(
-    sertype: *const cyclonedds_sys::ddsi_sertype,
-    loan: *mut cyclonedds_sys::dds_loaned_sample,
-) -> *mut cyclonedds_sys::ddsi_serdata
-where
-    T: crate::Topicable,
-{
-    let args = (sertype, loan);
-
-    eprintln!(
-        "serdata_ops::from_psmx<{}>({args:?})",
-        std::any::type_name::<T>()
-    );
-
-    std::ptr::null_mut()
 }

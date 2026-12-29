@@ -1,6 +1,5 @@
 use super::*;
 use crate::Topicable;
-use crate::internal::ffi::serdata_ops::DDSI_RTPS_HEADER_SIZE;
 use crate::sample::SampleOrKeyInner;
 
 unsafe extern "C" fn sertype_free_mock(_: *mut cyclonedds_sys::ddsi_sertype) {}
@@ -164,47 +163,17 @@ fn test_unimplemented_sertype_ops() {
     };
     assert_eq!(result, std::ptr::null_mut());
 
-    let result = unsafe {
-        sertype_ops::get_serialized_size::<crate::tests::topic::Data>(
-            std::ptr::null(),
-            Default::default(),
-            std::ptr::null(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    };
-    assert_eq!(result, 0);
-
     let result = unsafe { sertype_ops::type_info::<crate::tests::topic::Data>(std::ptr::null()) };
     assert_eq!(result, std::ptr::null_mut());
 }
 
+/// Cyclone DDS would lose samples if it selected a PSMX plugin for the type,
+/// because they can't be received from one.
 #[test]
-fn test_unimplemented_serdata_ops() {
-    unsafe {
-        serdata_ops::to_ser::<crate::tests::topic::Data>(
-            std::ptr::null(),
-            0,
-            0,
-            std::ptr::null_mut(),
-        );
-    }
-
-    let result = unsafe {
-        serdata_ops::from_loaned_sample::<crate::tests::topic::Data>(
-            std::ptr::null(),
-            0,
-            std::ptr::null(),
-            std::ptr::null_mut(),
-            false,
-        )
-    };
-    assert_eq!(result, std::ptr::null_mut(),);
-
-    let result = unsafe {
-        serdata_ops::from_psmx::<crate::tests::topic::Data>(std::ptr::null(), std::ptr::null_mut())
-    };
-    assert_eq!(result, std::ptr::null_mut(),);
+fn test_psmx_plugins_are_not_used() {
+    let ops = crate::internal::sertype::Sertype::<crate::tests::topic::Data>::SERDATA_OPS;
+    assert!(ops.from_loaned_sample.is_none());
+    assert!(ops.from_psmx.is_none());
 }
 
 #[test]
@@ -1571,6 +1540,47 @@ fn test_concurrent_access_to_serialized_sample() {
     let _ = Box::into_raw(sertype);
 }
 
+/// Cyclone DDS copies the header and the payload separately into a loan.
+#[test]
+fn test_serialized_sample_can_be_copied() {
+    use crate::tests::topic::Data;
+
+    let mut sertype = Box::new(crate::internal::sertype::Sertype::<Data>::new(
+        c"Data",
+        Data::IS_KEYED,
+    ));
+    let serdata = crate::internal::serdata::Serdata::new(
+        &sertype,
+        SampleOrKeyInner::new_sample(Data::default()),
+    );
+    let copy = |offset, size| {
+        let mut buffer = vec![0xff_u8; size + 1];
+        unsafe {
+            serdata_ops::to_ser::<Data>(
+                serdata.inner.get(),
+                offset,
+                size,
+                buffer.as_mut_ptr().cast(),
+            );
+        }
+        // Nothing is written after the end of the buffer.
+        assert_eq!(buffer.pop(), Some(0xff));
+        buffer
+    };
+
+    let serialized = serdata.serialized().unwrap();
+    let (header, payload) = serialized.split_at(4);
+    assert_eq!(copy(0, header.len()), header);
+    assert_eq!(copy(header.len(), payload.len()), payload);
+    // An invalid request must not leave the buffer uninitialized.
+    assert_eq!(copy(serialized.len(), 8), [0; 8]);
+    assert_eq!(copy(usize::MAX, 1), [0]);
+
+    drop(serdata);
+    ddsi_sertype_unref(sertype.inner.get_mut());
+    let _ = Box::into_raw(sertype);
+}
+
 #[test]
 fn test_sertype_ops_realloc_samples() {
     let type_name =
@@ -1861,172 +1871,6 @@ fn test_sertype_ops_free_samples_unknown_free_operation() {
             cyclonedds_sys::DDS_FREE_ALL_BIT as cyclonedds_sys::dds_free_op_t,
         );
     }
-
-    crate::internal::ffi::ddsi_sertype_unref(sertype.inner.get_mut());
-    let _ = Box::into_raw(sertype);
-}
-
-#[test]
-fn test_sertype_ops_serialize_into() {
-    use crate::internal::traits::CdrHeader;
-
-    let type_name =
-        std::ffi::CString::new(crate::tests::topic::Data::dds_type_name().as_ref()).unwrap();
-    let topic_has_key = crate::tests::topic::Data::IS_KEYED;
-    let mut sertype = Box::new(
-        crate::internal::sertype::Sertype::<crate::tests::topic::Data>::new(
-            &type_name,
-            topic_has_key,
-        ),
-    );
-
-    let mut destination_buffer: Vec<u8> = Vec::new();
-    let result = unsafe {
-        sertype_ops::serialize_into::<crate::tests::topic::Data>(
-            sertype.inner.get(),
-            cyclonedds_sys::ddsi_serdata_kind::MAX,
-            std::ptr::null(),
-            destination_buffer.as_mut_ptr().cast(),
-            destination_buffer.len(),
-        )
-    };
-    assert!(!result);
-
-    let mut sample = crate::internal::ffi::InternalSample::<crate::tests::topic::Data>::None;
-    let mut destination_buffer: Vec<u8> =
-        vec![0; crate::internal::ffi::serdata_ops::DDSI_RTPS_HEADER_SIZE];
-    let kind = crate::internal::serdata::Kind::Data;
-    let result = unsafe {
-        sertype_ops::serialize_into::<crate::tests::topic::Data>(
-            sertype.inner.get(),
-            kind.into(),
-            (&raw mut sample).cast(),
-            destination_buffer.as_mut_ptr().cast(),
-            destination_buffer.len(),
-        )
-    };
-    assert!(!result);
-
-    let mut sample = crate::internal::ffi::InternalSample::<crate::tests::topic::Data>::None;
-    let mut destination_buffer: Vec<u8> =
-        vec![0; crate::internal::ffi::serdata_ops::DDSI_RTPS_HEADER_SIZE];
-    let kind = crate::internal::serdata::Kind::Data;
-    let result = unsafe {
-        sertype_ops::serialize_into::<crate::tests::topic::Data>(
-            sertype.inner.get(),
-            kind.into(),
-            (&raw mut sample).cast(),
-            destination_buffer.as_mut_ptr().cast(),
-            destination_buffer.len(),
-        )
-    };
-    assert!(!result);
-
-    let mut sample = crate::internal::ffi::InternalSample::<crate::tests::topic::Data>::Sample(
-        crate::tests::topic::Data::default(),
-    );
-    let mut destination_buffer: Vec<u8> =
-        vec![0; crate::internal::ffi::serdata_ops::DDSI_RTPS_HEADER_SIZE];
-    let kind = crate::internal::serdata::Kind::Data;
-    let result = unsafe {
-        sertype_ops::serialize_into::<crate::tests::topic::Data>(
-            sertype.inner.get(),
-            kind.into(),
-            (&raw mut sample).cast(),
-            destination_buffer.as_mut_ptr().cast(),
-            destination_buffer.len(),
-        )
-    };
-    assert!(!result);
-
-    let mut sample =
-        crate::internal::ffi::InternalSample::<crate::tests::topic::Data>::Key(Default::default());
-    let mut destination_buffer: Vec<u8> =
-        vec![0; crate::internal::ffi::serdata_ops::DDSI_RTPS_HEADER_SIZE];
-    let kind = crate::internal::serdata::Kind::Key;
-    let result = unsafe {
-        sertype_ops::serialize_into::<crate::tests::topic::Data>(
-            sertype.inner.get(),
-            kind.into(),
-            (&raw mut sample).cast(),
-            destination_buffer.as_mut_ptr().cast(),
-            destination_buffer.len(),
-        )
-    };
-    assert!(!result);
-
-    let mut destination_buffer: Vec<u8> =
-        vec![0; crate::internal::ffi::serdata_ops::DDSI_RTPS_HEADER_SIZE];
-    let kind = crate::internal::serdata::Kind::Key;
-    let result = unsafe {
-        sertype_ops::serialize_into::<crate::tests::topic::Data>(
-            sertype.inner.get(),
-            kind.into(),
-            std::ptr::null(),
-            destination_buffer.as_mut_ptr().cast(),
-            destination_buffer.len(),
-        )
-    };
-    assert!(!result);
-
-    let sample = crate::tests::topic::Data::default();
-    let mut serialized: Vec<_> = byteorder::NativeEndian::cdr_header()
-        .into_iter()
-        .chain(vec![0; 13])
-        .collect();
-    cdr_encoding::to_writer::<_, byteorder::NativeEndian, _>(
-        &mut serialized[DDSI_RTPS_HEADER_SIZE..],
-        &sample,
-    )
-    .unwrap();
-
-    let mut internal_sample =
-        crate::internal::ffi::InternalSample::<crate::tests::topic::Data>::Sample(sample);
-
-    let mut destination_buffer: Vec<u8> =
-        vec![0; crate::internal::ffi::serdata_ops::DDSI_RTPS_HEADER_SIZE + 13];
-    let kind = crate::internal::serdata::Kind::Data;
-    let result = unsafe {
-        sertype_ops::serialize_into::<crate::tests::topic::Data>(
-            sertype.inner.get(),
-            kind.into(),
-            (&raw mut internal_sample).cast(),
-            destination_buffer.as_mut_ptr().cast(),
-            destination_buffer.len(),
-        )
-    };
-    assert!(result);
-    assert_eq!(serialized, destination_buffer);
-
-    let key = (100, 100);
-
-    let mut serialized: Vec<_> = byteorder::NativeEndian::cdr_header()
-        .into_iter()
-        .chain(vec![0; 8])
-        .collect();
-    cdr_encoding::to_writer::<_, byteorder::NativeEndian, _>(
-        &mut serialized[DDSI_RTPS_HEADER_SIZE..],
-        &key,
-    )
-    .unwrap();
-
-    let mut internal_key =
-        crate::internal::ffi::InternalSample::<crate::tests::topic::Data>::Key(key);
-
-    let mut destination_buffer: Vec<u8> =
-        vec![0; crate::internal::ffi::serdata_ops::DDSI_RTPS_HEADER_SIZE + 8];
-    let kind = crate::internal::serdata::Kind::Key;
-    let result = unsafe {
-        sertype_ops::serialize_into::<crate::tests::topic::Data>(
-            sertype.inner.get(),
-            kind.into(),
-            (&raw mut internal_key).cast(),
-            destination_buffer.as_mut_ptr().cast(),
-            destination_buffer.len(),
-        )
-    };
-    assert!(result);
-    assert_eq!(serialized, destination_buffer);
 
     crate::internal::ffi::ddsi_sertype_unref(sertype.inner.get_mut());
     let _ = Box::into_raw(sertype);

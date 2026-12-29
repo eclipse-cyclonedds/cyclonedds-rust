@@ -5,9 +5,7 @@ use std::ffi::CStr;
 use std::hash::{Hash, Hasher};
 
 use crate::internal::ffi::InternalSample;
-use crate::internal::ffi::serdata_ops::DDSI_RTPS_HEADER_SIZE;
 use crate::internal::sertype::Sertype;
-use crate::internal::traits::CdrHeader;
 
 /// A version to allow Cyclone DDS to ensure backwards compatibility if breaking
 /// changes to the sertype API are introduced.
@@ -327,69 +325,4 @@ where
     );
 
     std::ptr::null_mut()
-}
-
-/// TODO Unimplemented.
-/// # Safety
-pub unsafe extern "C" fn get_serialized_size<T>(
-    sertype: *const cyclonedds_sys::ddsi_sertype,
-    serdata_kind: cyclonedds_sys::ddsi_serdata_kind,
-    sample: *const std::ffi::c_void,
-    size: *mut usize,
-    encoding_identifier: *mut u16,
-) -> i32
-where
-    T: crate::Topicable,
-{
-    let args = (sertype, serdata_kind, sample, size, encoding_identifier);
-    eprintln!(
-        "sertype_ops::get_serialized_size<{}>({args:?})",
-        std::any::type_name::<T>()
-    );
-    0
-}
-
-///
-/// # Safety
-pub unsafe extern "C" fn serialize_into<T>(
-    _sertype: *const cyclonedds_sys::ddsi_sertype,
-    serdata_kind: cyclonedds_sys::ddsi_serdata_kind,
-    sample: *const std::ffi::c_void,
-    destination_buffer: *mut std::ffi::c_void,
-    destination_buffer_length: usize,
-) -> bool
-where
-    T: crate::Topicable,
-{
-    let buffer = unsafe {
-        std::slice::from_raw_parts_mut(destination_buffer.cast(), destination_buffer_length)
-    };
-
-    if let Some(header) = buffer.get_mut(0..DDSI_RTPS_HEADER_SIZE) {
-        header.copy_from_slice(&byteorder::NativeEndian::cdr_header());
-    } else {
-        return false;
-    }
-
-    if sample.is_null() {
-        false
-    } else {
-        let sample = unsafe { &*(sample.cast::<InternalSample<'_, T>>()) };
-        match (
-            crate::internal::serdata::Kind::try_from(serdata_kind),
-            sample,
-        ) {
-            (Ok(crate::internal::serdata::Kind::Data), InternalSample::Sample(sample)) => buffer
-                .get_mut(DDSI_RTPS_HEADER_SIZE..)
-                .is_some_and(|bytes| {
-                    cdr_encoding::to_writer::<_, byteorder::NativeEndian, _>(bytes, sample).is_ok()
-                }),
-            (Ok(crate::internal::serdata::Kind::Key), InternalSample::Key(key)) => buffer
-                .get_mut(DDSI_RTPS_HEADER_SIZE..)
-                .is_some_and(|bytes| {
-                    cdr_encoding::to_writer::<_, byteorder::NativeEndian, _>(bytes, key).is_ok()
-                }),
-            _ => false,
-        }
-    }
 }

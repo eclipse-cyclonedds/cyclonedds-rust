@@ -55,8 +55,10 @@ where
             type_info: None,
             derive_sertype: None,
 
-            get_serialized_size: Some(ffi::sertype_ops::get_serialized_size::<T>),
-            serialize_into: Some(ffi::sertype_ops::serialize_into::<T>),
+            // These are optional and only used for PSMX plugins, which are not
+            // supported.
+            get_serialized_size: None,
+            serialize_into: None,
             ..ffi::sertype_ops::zeroed_sertype_ops()
         };
     // NOTE: the struct update syntax has been used intentionally even though all
@@ -80,8 +82,10 @@ where
             free: Some(ffi::serdata_ops::free::<T>),
             print: Some(ffi::serdata_ops::print::<T>),
             get_keyhash: Some(ffi::serdata_ops::get_keyhash::<T>),
-            from_loaned_sample: Some(ffi::serdata_ops::from_loaned_sample::<T>),
-            from_psmx: Some(ffi::serdata_ops::from_psmx::<T>),
+            // Cyclone DDS does not use PSMX plugins for writers and readers without
+            // these operations, so that samples are delivered in the usual way.
+            from_loaned_sample: None,
+            from_psmx: None,
             ..ffi::serdata_ops::zeroed_serdata_ops()
         };
 
