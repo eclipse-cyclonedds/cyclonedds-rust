@@ -75,6 +75,21 @@ where
     })
 }
 
+/// Serializes the data in advance, so that errors are noticed while the
+/// [`Serdata`] is created.
+///
+/// Cyclone DDS requests the size of every [`Serdata`], including those that were
+/// received, and [`get_size`] can't report an error.
+fn ensure_serializable<T>(serdata: Serdata<T>) -> Result<Serdata<T>, SerializationError>
+where
+    T: crate::Topicable,
+{
+    let length = serdata.serialized()?.len();
+    u32::try_from(length)
+        .map(|_length| serdata)
+        .map_err(|_error| CodecError::TooLong.into())
+}
+
 fn deserialize_cdr<'de, T, BO>(bytes: &'de [u8]) -> Result<Box<T>, cdr_encoding::Error>
 where
     T: serde::Deserialize<'de> + Default,
@@ -96,7 +111,8 @@ pub(crate) fn from_ser_buffer<T>(
 where
     T: crate::Topicable,
 {
-    let serdata = deserialize(sertype, kind, buffer).inspect_err(|error| {
+    let serdata = deserialize(sertype, kind, buffer).and_then(ensure_serializable);
+    let serdata = serdata.inspect_err(|error| {
         crate::internal::ffi::log_warning(&format!(
             "unable to deserialize `{}`: {error}",
             T::dds_type_name().as_ref()
@@ -291,11 +307,15 @@ where
         if force_md5 {
             return std::ptr::null_mut();
         }
-        return type_support
-            .key_from_key_hash(&keyhash.value)
-            .map_or(std::ptr::null_mut(), |key| {
-                into_raw(Serdata::new(sertype, SampleOrKey::from_boxed_key(key)))
-            });
+        return type_support.key_from_key_hash(&keyhash.value).map_or(
+            std::ptr::null_mut(),
+            |key| {
+                into_raw(
+                    Serdata::new(sertype, SampleOrKey::from_boxed_key(key))
+                        .and_then(ensure_serializable),
+                )
+            },
+        );
     }
 
     let max_possible_serialized_size = T::Key::max_serialized_cdr_size();
@@ -305,10 +325,15 @@ where
         std::ptr::null_mut()
     } else {
         // The key hash is just the big-endian XCDR2 serialized form of the key.
-        deserialize_boxed(&mut plain_cdr2::Deserializer::new(&keyhash.value))
-            .map_or(std::ptr::null_mut(), |key: Box<T::Key>| {
-                into_raw(Serdata::new(sertype, SampleOrKey::from_boxed_key(key)))
-            })
+        deserialize_boxed(&mut plain_cdr2::Deserializer::new(&keyhash.value)).map_or(
+            std::ptr::null_mut(),
+            |key: Box<T::Key>| {
+                into_raw(
+                    Serdata::new(sertype, SampleOrKey::from_boxed_key(key))
+                        .and_then(ensure_serializable),
+                )
+            },
+        )
     }
 }
 
@@ -363,12 +388,7 @@ where
     };
 
     let sertype = unsafe { &*sertype.cast::<Sertype<T>>() };
-    let serdata = Serdata::new(sertype, sample).and_then(|serdata| {
-        let length = serdata.serialized()?.len();
-        u32::try_from(length)
-            .map(|_length| serdata)
-            .map_err(|_error| CodecError::TooLong.into())
-    });
+    let serdata = Serdata::new(sertype, sample).and_then(ensure_serializable);
     match serdata {
         Ok(serdata) => Box::into_raw(Box::new(serdata)).cast(),
         Err(error) => {

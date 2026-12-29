@@ -425,60 +425,175 @@ fn test_topics_can_be_created_repeatedly() -> dds::Result<()> {
 
 /// An enum with a single variant is serialized although its size in Rust is
 /// zero.
-#[test]
-fn test_keys_can_be_zero_sized() -> dds::Result<()> {
-    #[derive(XType, CdrBounds, Serialize, Deserialize, Clone, Debug, Default, PartialEq, Hash)]
-    enum Kind {
-        #[default]
-        Only,
-    }
+#[derive(XType, CdrBounds, Serialize, Deserialize, Clone, Debug, Default, PartialEq, Hash)]
+enum SingleKind {
+    #[default]
+    Only,
+}
 
+#[test]
+fn test_keys_of_described_types_can_be_zero_sized() -> dds::Result<()> {
     #[derive(Topicable, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
     #[dds(extensibility = "final")]
     struct Described {
         #[dds(key)]
-        kind: Kind,
+        kind: SingleKind,
         value: u32,
     }
 
-    #[derive(Topicable, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
-    struct Undescribed {
-        #[dds(key)]
-        kind: Kind,
-        value: u32,
-    }
-
-    fn check<T: Topicable + PartialEq>(sample: &T) -> dds::Result<()> {
-        assert_eq!(size_of::<T::Key>(), 0);
-
-        let domain = dds::Domain::new(common::domain::unique_id())?;
-        let participant = dds::Participant::new(&domain)?;
-        let topic = dds::Topic::<T>::new(&participant, "zero_sized_key")?;
-        let reader = dds::Reader::new(&topic)?;
-        let writer = dds::Writer::new(&topic)?;
-
-        writer.write(sample)?;
-        let samples = reader.take()?;
-        assert_eq!(samples.len(), 1);
-        assert_eq!(samples[0].sample(), Some(sample));
-
-        writer.dispose(&sample.as_key())?;
-        let samples = reader.take()?;
-        assert_eq!(samples.len(), 1);
-        assert_eq!(samples[0].key(), Some(&sample.as_key()));
-        Ok(())
-    }
-
+    const { assert!(size_of::<dds::Key<Described>>() == 0) };
     const { assert!(Described::IS_KEYED) };
-    const { assert!(Undescribed::IS_KEYED) };
-    check(&Undescribed {
-        kind: Kind::Only,
+
+    let domain = dds::Domain::new(common::domain::unique_id())?;
+    let participant = dds::Participant::new(&domain)?;
+    let topic = dds::Topic::<Described>::new(&participant, "zero_sized_key")?;
+    let reader = dds::Reader::new(&topic)?;
+    let writer = dds::Writer::new(&topic)?;
+    let sample = Described {
+        kind: SingleKind::Only,
         value: 1,
-    })?;
-    check(&Described {
-        kind: Kind::Only,
+    };
+
+    writer.write(&sample)?;
+    let samples = reader.take()?;
+    assert_eq!(samples.len(), 1);
+    assert_eq!(samples[0].sample(), Some(&sample));
+
+    writer.dispose(&sample.as_key())?;
+    let samples = reader.take()?;
+    assert_eq!(samples.len(), 1);
+    assert_eq!(samples[0].key(), Some(&sample.as_key()));
+    Ok(())
+}
+
+/// Readers and writers only match if both or none of them are keyed. Previous
+/// versions determined this from the size of the key.
+#[test]
+fn test_zero_sized_keys_of_undescribed_types_match_previous_versions() {
+    #[derive(Topicable, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+    #[dds(type_name = "ZeroSizedKey")]
+    struct Current {
+        #[dds(key)]
+        kind: SingleKind,
+        value: u32,
+    }
+
+    /// Corresponds to the implementation that version 11.1.1 derives.
+    #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+    struct Previous {
+        kind: SingleKind,
+        value: u32,
+    }
+
+    impl Topicable for Previous {
+        type Key = dds::Key<Current>;
+
+        const IS_KEYED: bool = false;
+
+        fn from_key(key: &Self::Key) -> Self {
+            Self {
+                kind: key.kind.clone(),
+                ..Default::default()
+            }
+        }
+
+        fn as_key(&self) -> Self::Key {
+            Self::Key {
+                kind: self.kind.clone(),
+            }
+        }
+
+        fn dds_type_name() -> impl AsRef<str> {
+            "ZeroSizedKey"
+        }
+    }
+
+    let current = Current {
+        kind: SingleKind::Only,
         value: 1,
-    })
+    };
+    let previous = Previous {
+        kind: SingleKind::Only,
+        value: 1,
+    };
+    check_transfer(&current, &current);
+    check_transfer(&current, &previous);
+    check_transfer(&previous, &current);
+}
+
+/// A number that is only validated while it is serialized.
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+struct Percentage(u32);
+
+impl Serialize for Percentage {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        if self.0 > 100 {
+            return Err(serde::ser::Error::custom("not a percentage"));
+        }
+        serializer.serialize_u32(self.0)
+    }
+}
+
+impl XType for Percentage {
+    fn describe(
+        describer: &mut dds::xtypes::Describer,
+    ) -> Result<dds::xtypes::Type, dds::xtypes::DescribeError> {
+        describer.describe::<u32>()
+    }
+}
+
+/// Cyclone DDS requests the serialized size of received samples as well.
+#[test]
+fn test_received_samples_that_can_not_be_serialized_are_discarded() -> dds::Result<()> {
+    macro_rules! check {
+        ($(#[$attribute:meta])*) => {{
+            #[derive(Topicable, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+            #[dds(type_name = "Progress")]
+            $(#[$attribute])*
+            struct Sent {
+                #[dds(key)]
+                id: u32,
+                progress: u32,
+            }
+
+            #[derive(Topicable, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+            #[dds(type_name = "Progress")]
+            $(#[$attribute])*
+            struct Received {
+                #[dds(key)]
+                id: u32,
+                progress: Percentage,
+            }
+
+            let domain = dds::Domain::new(common::domain::unique_id())?;
+            let name = common::topic::unique_name();
+            let writer_participant = dds::Participant::new(&domain)?;
+            let writer_topic = dds::Topic::<Sent>::new(&writer_participant, &name)?;
+            let writer = dds::Writer::builder(&writer_topic).with_qos(&qos()).build()?;
+            let reader_participant = dds::Participant::new(&domain)?;
+            let reader_topic = dds::Topic::<Received>::new(&reader_participant, &name)?;
+            let reader = dds::Reader::builder(&reader_topic).with_qos(&qos()).build()?;
+
+            for progress in [50, 101, 100] {
+                // The result for the invalid sample is not relevant here.
+                let result = writer.write(&Sent { id: 1, progress });
+                assert!(result.is_ok() || progress > 100, "{result:?}");
+            }
+            let samples = reader.take()?;
+            let received: Vec<_> = samples
+                .iter()
+                .filter_map(|sample| Some(sample.sample()?.progress.0))
+                .collect();
+            assert_eq!(received, [50, 100]);
+        }};
+    }
+
+    check!();
+    check!(#[dds(extensibility = "final")]);
+    Ok(())
 }
 
 #[test]

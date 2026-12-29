@@ -137,6 +137,8 @@ fn key_bounds(
     is_described: bool,
 ) -> proc_macro2::TokenStream {
     if is_described {
+        // `Topicable::Key` requires the trait, but nothing uses these values. They
+        // are placeholders that are valid for every key instead of the exact bounds.
         return quote! {
             impl ::cyclonedds::cdr_bounds::CdrBounds for #key_type {
                 fn max_serialized_cdr_size() -> ::cyclonedds::cdr_bounds::CdrSize {
@@ -256,7 +258,13 @@ impl ToTokens for TopicableAttributes {
             .into_iter()
             .filter(|field| field.key)
             .collect::<Vec<_>>();
-        let is_keyed = !keys.is_empty();
+        // An enum with a single variant is serialized although its size is zero, so
+        // the size of the key does not determine whether a described type is keyed.
+        // Types without a description keep the default, because they would not match
+        // applications that use a previous version otherwise.
+        let is_keyed = (self.extensibility.is_some() && !keys.is_empty()).then(|| {
+            quote! { const IS_KEYED: bool = true; }
+        });
 
         let (key_type, from_key, as_key) = if keys.is_empty() {
             (
@@ -318,9 +326,7 @@ impl ToTokens for TopicableAttributes {
             impl ::cyclonedds::Topicable for #ident {
                 type Key = #key_type;
 
-                // The size of the key does not determine this, because an enum with a
-                // single variant is serialized although its size is zero.
-                const IS_KEYED: bool = #is_keyed;
+                #is_keyed
 
                 #from_key
 

@@ -12,9 +12,15 @@
 Procedural macros for the official Rust binding for
 [Eclipse Cyclone DDS][cyclonedds-github].
 
-This crate currently provides the `Topicable` derive macro used by
-[`eclipse-cyclonedds`][eclipse-cyclonedds]. Most users should depend on
-`eclipse-cyclonedds` and use its re-export:
+This crate provides the derive macros used by
+[`eclipse-cyclonedds`][eclipse-cyclonedds]:
+
+- `Topicable` for topic types.
+- `XType` for types that are nested in a topic type with a type description.
+- `CdrBounds` for types that are used in the key of a topic type without a type
+  description.
+
+Most users should depend on `eclipse-cyclonedds` and use its re-exports:
 
 ```rust
 #[derive(cyclonedds::Topicable, serde::Serialize, serde::Deserialize, Clone, Default, Debug)]
@@ -31,6 +37,8 @@ crate itself.
 - [Quick Start](#quick-start)
 - [Topicable Derive](#topicable-derive)
 - [Generated Implementation](#generated-implementation)
+- [XType Derive](#xtype-derive)
+- [CdrBounds Derive](#cdrbounds-derive)
 
 ## Quick Start
 
@@ -79,8 +87,16 @@ Supported attributes:
 - `#[dds(key)]` on fields that make up the DDS instance key.
 - `#[dds(type_name = "...")]` on the struct to override the DDS type name used
   for topic matching.
+- `#[dds(extensibility = "...")]` on the struct to describe the type to the DDS
+  type system, which enables XCDR2 and optional members. It is one of `"final"`,
+  `"appendable"`, or `"mutable"`, and all of the fields have to implement `XType`.
 
-For now the derive macro rejects enums, unions, and tuple structs.
+The other attributes of [`XType`](#xtype-derive) for structs can only be used in
+combination with `extensibility`.
+
+For now the derive macro rejects enums, unions, and tuple structs. Generic
+parameters must have a default, and they are not supported in combination with
+`extensibility`.
 
 ## Generated Implementation
 
@@ -115,6 +131,84 @@ assert_eq!(key, Key::<Position> { x: 1, y: 2 });
 For unkeyed topics, the generated implementation uses `()` as the key type.
 `from_key` returns `Default::default()`, so unkeyed derived types must implement
 `Default`.
+
+## XType Derive
+
+`#[derive(XType)]` describes a type that is nested in a topic type with
+`#[dds(extensibility = "...")]`. It supports structs, enums without data, which
+correspond to an IDL `enum`, and enums with data, which correspond to an IDL
+`union`. The type must also derive `serde::Serialize` and `serde::Deserialize`.
+
+```rust
+use cyclonedds::{Topicable, XType};
+
+#[derive(XType, serde::Serialize, serde::Deserialize, Clone, Default, Debug)]
+#[dds(extensibility = "appendable")]
+struct Position {
+    x: f64,
+    y: f64,
+}
+
+#[derive(Topicable, serde::Serialize, serde::Deserialize, Clone, Default, Debug)]
+#[dds(extensibility = "mutable")]
+struct Vehicle {
+    #[dds(key, id = 1)]
+    id: u32,
+    #[dds(id = 2)]
+    position: Position,
+    #[dds(id = 3, bound = 32)]
+    label: Option<String>,
+}
+```
+
+Supported attributes for types:
+
+- `type_name = "..."` sets the name of the type.
+- `extensibility = "..."` is `"final"` by default. Only structs can be `"mutable"`.
+- `autoid = "..."` assigns member ids with `"sequential"` or `"hash"`.
+- `bit_bound = ...` sets the number of bits of an enum without data.
+- `discriminator = "..."` sets the type of the discriminator of a union.
+
+Supported attributes for fields and variants:
+
+- `key` makes a field part of the key.
+- `id = ...` sets the member id.
+- `name = "..."` sets the name of a member or a literal.
+- `must_understand` makes readers discard samples if they do not know the field.
+- `octet` and `char8` change the IDL type that corresponds to `u8`.
+- `bound = ...` limits the length of a `String` or a `Vec`.
+- `case = ...` selects a variant of a union for a value of the discriminator.
+- `default` selects the literal or the variant that is used otherwise.
+
+See the [documentation of the macro][docs.rs] for the details.
+
+## CdrBounds Derive
+
+`#[derive(CdrBounds)]` determines the maximum serialized size of a struct or an
+enum, which is needed to compute key hashes. Use it for types in the key of a
+topic type without `#[dds(extensibility = "...")]`:
+
+```rust
+use cyclonedds::Topicable;
+use cyclonedds::cdr_bounds::CdrBounds;
+
+#[derive(
+    CdrBounds, serde::Serialize, serde::Deserialize, Clone, Default, Debug, PartialEq, Hash,
+)]
+struct Location {
+    building: u16,
+    room: u16,
+}
+
+#[derive(Topicable, serde::Serialize, serde::Deserialize, Clone, Default, Debug)]
+struct Sensor {
+    #[dds(key)]
+    location: Location,
+    temperature: f32,
+}
+```
+
+All of the fields have to implement `CdrBounds` as well.
 
 ## Minimum Supported Rust Version
 

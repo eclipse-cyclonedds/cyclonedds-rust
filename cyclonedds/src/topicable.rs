@@ -69,7 +69,8 @@ pub trait Topicable:
     /// to provide serialization size information required by DDS when
     /// computing keyhashes. It is not used for types with a
     /// [description](Self::type_description), which already contains this
-    /// information.
+    /// information. Manual implementations of such types can return
+    /// [`CdrSize::Unbounded`](crate::cdr_bounds::CdrSize::Unbounded).
     type Key: serde::ser::Serialize
         + serde::de::DeserializeOwned
         + std::default::Default
@@ -82,13 +83,14 @@ pub trait Topicable:
     /// Whether this type has a meaningful key.
     ///
     /// `false` when `Self::Key` is `()`, in which case all samples belong to a
-    /// single instance. The derive macro sets this depending on whether there
-    /// are any key fields. By default it is derived from the size of `Self::Key`
-    /// at compile time.
+    /// single instance. By default it is derived from the size of `Self::Key` at
+    /// compile time.
     ///
-    /// Manual implementations only have to override this if the key is
-    /// serialized although its size is zero, e.g. an enum with a single variant.
-    /// Any other value than the default produces unintuitive behavior otherwise.
+    /// Types with a [description](Self::type_description) are keyed if the
+    /// description contains a key, even if the size of `Self::Key` is zero, e.g.
+    /// for an enum with a single variant. The derive macro sets this for them,
+    /// and manual implementations have to override it in this case. Any other
+    /// value than the default produces unintuitive behavior otherwise.
     #[doc(hidden)]
     const IS_KEYED: bool = std::mem::size_of::<Self::Key>() != 0;
 
