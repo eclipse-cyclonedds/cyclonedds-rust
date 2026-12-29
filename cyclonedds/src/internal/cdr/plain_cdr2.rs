@@ -635,7 +635,7 @@ mod tests {
     }
 
     #[test]
-    fn primitives() {
+    fn test_primitives() {
         check(
             &(1_u8, 2_u16, 3_u8, 4_u32, 5_u8, 6_u64),
             &[
@@ -658,7 +658,7 @@ mod tests {
     }
 
     #[test]
-    fn compound_types() {
+    fn test_compound_types() {
         check(&"ab".to_owned(), &[0, 0, 0, 3, 97, 98, 0]);
         check(&vec![1_u16, 2], &[0, 0, 0, 2, 0, 1, 0, 2]);
         check(&Bytes(vec![1, 2]), &[0, 0, 0, 2, 1, 2]);
@@ -680,7 +680,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_data_is_rejected() {
+    fn test_invalid_data_is_rejected() {
         fn decode<'de, T: Deserialize<'de>>(data: &'de [u8]) -> Result<T> {
             T::deserialize(&mut Deserializer::new(data))
         }

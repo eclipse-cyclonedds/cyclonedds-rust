@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use md5::Digest;
 
-use crate::xtypes::DescribeError;
+use crate::xtypes::{DescribeError, Version};
 
 type Result<T, E = DescribeError> = std::result::Result<T, E>;
 
@@ -63,6 +63,16 @@ pub enum Primitive {
 }
 
 impl Primitive {
+    /// The size of the serialized value, which is also its natural alignment.
+    pub(crate) const fn size(self) -> usize {
+        match self {
+            Self::Boolean | Self::Byte | Self::Char8 | Self::Int8 | Self::UInt8 => 1,
+            Self::Int16 | Self::UInt16 => 2,
+            Self::Int32 | Self::UInt32 | Self::Float32 => 4,
+            Self::Int64 | Self::UInt64 | Self::Float64 => 8,
+        }
+    }
+
     /// Whether the value is represented by a [`u8`].
     pub(crate) const fn is_u8(self) -> bool {
         matches!(self, Self::Byte | Self::Char8 | Self::UInt8)
@@ -156,6 +166,61 @@ pub(crate) struct UnionCase {
     /// The value of the discriminator that is used when writing this case.
     pub(crate) discriminator: i32,
     pub(crate) ty: Option<Type>,
+}
+
+impl EnumType {
+    /// The size of the serialized value, which is also its natural alignment.
+    pub(crate) const fn size(&self) -> usize {
+        match self.bit_bound {
+            0..=8 => 1,
+            9..=16 => 2,
+            _ => 4,
+        }
+    }
+
+    /// Returns the index of the literal that is used if a value is missing.
+    ///
+    /// Like in IDL, this is the first literal in the order of their definition
+    /// unless another one is selected explicitly.
+    pub(crate) fn default_index(&self) -> usize {
+        self.literals
+            .iter()
+            .position(|literal| literal.is_default)
+            .unwrap_or(0)
+    }
+}
+
+impl UnionType {
+    /// Returns the index of the case that is selected by `discriminator`.
+    pub(crate) fn select(&self, discriminator: i64) -> Option<usize> {
+        self.cases
+            .iter()
+            .position(|case| {
+                case.labels
+                    .iter()
+                    .any(|label| i64::from(*label) == discriminator)
+            })
+            .or_else(|| self.cases.iter().position(|case| case.is_default))
+    }
+
+    /// Whether the discriminator can always be restored from the selected case,
+    /// i.e. every case is selected by exactly one value.
+    pub(crate) fn has_unique_discriminators(&self) -> bool {
+        let values = match &self.discriminator.0 {
+            TypeKind::Primitive(Primitive::Boolean) => Some(2),
+            TypeKind::Enum(ty) => Some(ty.literals.len()),
+            _ => None,
+        };
+        let labels: usize = self.cases.iter().map(|case| case.labels.len()).sum();
+        self.cases.iter().all(|case| {
+            if case.is_default {
+                // This includes all of the values that are not a label.
+                values.is_some_and(|values| values + case.labels.len() == labels + 1)
+            } else {
+                case.labels.len() == 1
+            }
+        })
+    }
 }
 
 impl Type {
@@ -316,6 +381,71 @@ impl Type {
         }))
     }
 
+    /// The encoding that Cyclone DDS uses by default, which is XCDR2 if the type
+    /// contains optional members or types that are not final.
+    ///
+    /// Cyclone DDS determines this from its own representation of the type, but
+    /// shared libraries do not export the corresponding functions. The same
+    /// applies to [`supports_xcdr1`](Self::supports_xcdr1).
+    pub(crate) fn default_version(&self) -> Version {
+        let uses_xcdr2 = self.extensibility() != Extensibility::Final
+            || self
+                .nested_types()
+                .any(|(ty, is_optional)| is_optional || ty.default_version() == Version::Xcdr2);
+        if uses_xcdr2 {
+            Version::Xcdr2
+        } else {
+            Version::Xcdr1
+        }
+    }
+
+    /// Whether Cyclone DDS supports XCDR1 for this type.
+    ///
+    /// The size of appendable types is not part of the data in XCDR1. If they
+    /// are nested in another type then the end is only known for optional
+    /// members, because these have a header.
+    pub(crate) fn supports_xcdr1(&self) -> bool {
+        self.nested_types().all(|(ty, is_optional)| {
+            (is_optional || ty.extensibility() != Extensibility::Appendable) && ty.supports_xcdr1()
+        })
+    }
+
+    /// The extensibility of a struct or a union, which determines how it is
+    /// serialized.
+    ///
+    /// All other types are treated as final. This includes enums, because their
+    /// extensibility only affects which types are compatible.
+    pub(crate) const fn extensibility(&self) -> Extensibility {
+        match &self.0 {
+            TypeKind::Struct(ty) => ty.extensibility,
+            TypeKind::Union(ty) => ty.extensibility,
+            _ => Extensibility::Final,
+        }
+    }
+
+    /// The types that this type directly consists of and whether they are the
+    /// type of an optional member.
+    fn nested_types(&self) -> impl Iterator<Item = (&Self, bool)> {
+        let (element, members, cases) = match &self.0 {
+            TypeKind::Primitive(_) | TypeKind::String(_) | TypeKind::Enum(_) => {
+                (None, &[][..], &[][..])
+            }
+            TypeKind::Sequence(ty, _) | TypeKind::Array(ty, _) => {
+                (Some((&**ty, false)), &[][..], &[][..])
+            }
+            TypeKind::Optional(ty) => (Some((&**ty, true)), &[][..], &[][..]),
+            TypeKind::Struct(ty) => (None, ty.members.as_slice(), &[][..]),
+            TypeKind::Union(ty) => (None, &[][..], ty.cases.as_slice()),
+        };
+        let members = members
+            .iter()
+            .map(|member| (&member.ty, member.is_optional));
+        let cases = cases
+            .iter()
+            .filter_map(|case| case.ty.as_ref().map(|ty| (ty, false)));
+        element.into_iter().chain(members).chain(cases)
+    }
+
     fn not_optional(self) -> Result<Self> {
         match self.0 {
             TypeKind::Optional(_) => Err(DescribeError::unsupported(
@@ -324,6 +454,23 @@ impl Type {
             _ => Ok(self),
         }
     }
+
+    /// The type of the elements of a possibly multi-dimensional array.
+    pub(crate) fn innermost_element(&self) -> &Self {
+        match &self.0 {
+            TypeKind::Array(element, _) => element.innermost_element(),
+            _ => self,
+        }
+    }
+
+    pub(crate) const fn is_primitive(&self) -> bool {
+        matches!(self.0, TypeKind::Primitive(_))
+    }
+}
+
+/// Checks that a length does not exceed the bound of a type.
+pub(crate) fn is_within_bound(length: usize, bound: Option<u32>) -> bool {
+    bound.is_none_or(|bound| u32::try_from(length).is_ok_and(|length| length <= bound))
 }
 
 /// Checks that a name is not too long and that it can be passed to C.

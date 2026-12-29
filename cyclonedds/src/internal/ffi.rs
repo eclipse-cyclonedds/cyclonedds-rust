@@ -8,9 +8,12 @@
 mod listener;
 pub mod serdata_ops;
 pub mod sertype_ops;
+pub(crate) mod type_object;
 
 #[cfg(test)]
 mod key_hash_tests;
+#[cfg(test)]
+pub(crate) mod oracle;
 
 pub use listener::{
     Listener, dds_create_listener, dds_delete_listener, dds_listener_set_data_available,
@@ -113,18 +116,23 @@ pub fn ddsi_sertype_new(
     type_name: &std::ffi::CStr,
     sertype_ops: &cyclonedds_sys::ddsi_sertype_ops,
     serdata_ops: &cyclonedds_sys::ddsi_serdata_ops,
-    topic_has_key: bool,
+    data_type_props: cyclonedds_sys::dds_data_type_properties_t,
+    allowed_data_representations: u32,
 ) -> cyclonedds_sys::ddsi_sertype {
     let mut sertype = cyclonedds_sys::ddsi_sertype::default();
 
     unsafe {
-        cyclonedds_sys::ddsi_sertype_init(
+        cyclonedds_sys::ddsi_sertype_init_props(
             &raw mut sertype,
             type_name.as_ptr(),
             sertype_ops,
             serdata_ops,
-            // the interface is based around topic_kind_no_key so invert here.
-            !topic_has_key,
+            // The size is only relevant for types which can be copied with
+            // `memcpy`.
+            0,
+            data_type_props,
+            allowed_data_representations,
+            0,
         );
     };
 
@@ -410,13 +418,24 @@ pub fn dds_qos_set_entity_name(qos: &mut cyclonedds_sys::dds_qos_t, name: &std::
 /// This is used for details which can't be represented by
 /// [`Error`](crate::Error).
 pub fn log_error(message: &str) {
+    log(cyclonedds_sys::DDS_LC_ERROR, message);
+}
+
+/// Writes a warning to the log of Cyclone DDS.
+///
+/// This is used for problems that are caused by the data of other applications.
+pub fn log_warning(message: &str) {
+    log(cyclonedds_sys::DDS_LC_WARNING, message);
+}
+
+fn log(category: u32, message: &str) {
     // The message can contain arbitrary names, so it must not be the format.
     let Ok(message) = std::ffi::CString::new(message.replace('\0', "\\0")) else {
         return;
     };
     unsafe {
         cyclonedds_sys::dds_log(
-            cyclonedds_sys::DDS_LC_ERROR,
+            category,
             c"cyclonedds-rust".as_ptr(),
             0,
             c"cyclonedds-rust".as_ptr(),

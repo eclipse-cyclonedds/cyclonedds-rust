@@ -56,6 +56,12 @@ impl DescribeError {
         }
         self
     }
+
+    /// Logs the details, which are not part of [`Error`](crate::Error).
+    pub(crate) fn log(self) -> crate::Error {
+        crate::internal::ffi::log_error(&format!("unable to describe {self}"));
+        self.into()
+    }
 }
 
 impl std::fmt::Display for DescribeError {

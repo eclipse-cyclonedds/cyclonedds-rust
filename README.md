@@ -14,6 +14,7 @@ The official Rust binding for [Eclipse Cyclone DDS][cyclonedds-github].
 - [Quick Start](#quick-start)
 - [Overview of DDS](#overview-of-dds)
 - [Example](#example)
+- [Type system and data representations](#type-system-and-data-representations)
 - [Common footguns](#common-footguns)
 
 ## Quick Start
@@ -34,6 +35,9 @@ eclipse-cyclonedds = "11.1.1"
 # of Cyclone DDS for you.
 eclipse-cyclonedds = { version = "11.1.1", features = ["vendored"] }
 ```
+
+If you build the C library yourself, keep its `ENABLE_TYPELIB` option enabled, which
+is the default. The binding does not compile without it.
 
 Then see [the example](#example) and [the docs][docs.rs] to get started.
 
@@ -202,6 +206,54 @@ fn main() -> cyclonedds::Result<()> {
 }
 ```
 
+## Type system and data representations
+
+By default, samples are serialized as `serde` describes them. Use
+`#[dds(extensibility = "...")]` to describe a topic type to the DDS type system
+([DDS-XTypes][dds-xtypes-spec]). This enables the XCDR2 data representation and
+publishes the type information during discovery. Types that are nested in such a
+topic type derive `XType`:
+
+```rust
+use cyclonedds::{Topicable, XType};
+use serde::{Deserialize, Serialize};
+
+#[derive(XType, Serialize, Deserialize, Clone, Debug)]
+enum Shape {
+    Circle(f64),
+    Polygon(Vec<[f64; 2]>),
+}
+
+#[derive(Topicable, Serialize, Deserialize, Clone, Default, Debug)]
+#[dds(extensibility = "mutable")]
+struct Obstacle {
+    #[dds(key, id = 1)]
+    id: u32,
+    #[dds(id = 2)]
+    shapes: Vec<Shape>,
+    // Corresponds to `@optional` in IDL.
+    #[dds(id = 3)]
+    label: Option<String>,
+}
+```
+
+Use `QoS::with_data_representation` to select XCDR1 or XCDR2 explicitly (XCDR1 is
+not available for types that contain a required appendable type), and
+`QoS::with_type_consistency_enforcement` to control which types are considered to
+be compatible.
+
+> [!IMPORTANT]
+> Use a different topic or type name when adding a description to an existing
+> topic type. The serialized form can change, and applications that use the
+> previous one could otherwise match without being able to exchange samples.
+
+Nested types that are part of a key also have to implement `CdrBounds`, which can
+be derived with `#[derive(cyclonedds::cdr_bounds::CdrBounds)]`.
+
+See the documentation of the [`xtypes`][docs-xtypes] module for how Rust types
+correspond to IDL, and of the [`XType`][docs-xtype] derive macro for the available
+attributes.
+
 ## Common footguns
 
 ### QoS mismatch
@@ -299,6 +351,9 @@ For now, the MSRV is the latest stable Rust version at the time of release.
 [cyclonedds-homepage]: https://cyclonedds.io
 [cyclonedds-homepage-shield]: https://shieldcn.dev/badge/web-cyclonedds.io-blue.svg?no-track&mode=light&logo=lu%3ATornado&size=xs
 [dds-spec]: https://www.omg.org/spec/DDS/1.4/About-DDS/
+[docs-xtype]: https://docs.rs/eclipse-cyclonedds/latest/cyclonedds/derive.XType.html
+[docs-xtypes]: https://docs.rs/eclipse-cyclonedds/latest/cyclonedds/xtypes/index.html
+[dds-xtypes-spec]: https://www.omg.org/spec/DDS-XTypes/1.3/
 [ddsi-rtps-spec]: https://www.omg.org/spec/DDSI-RTPS/
 [deps.rs]: https://deps.rs/repo/github/eclipse-cyclonedds/cyclonedds-rust
 [deps.rs-shield]: https://deps.rs/repo/github/eclipse-cyclonedds/cyclonedds-rust/status.svg

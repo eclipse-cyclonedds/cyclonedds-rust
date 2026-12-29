@@ -4,11 +4,13 @@
 use std::io::Write;
 
 use crate::cdr_bounds::{CdrBounds, CdrSize};
+use crate::internal::cdr::plain_cdr2;
+use crate::internal::codec_error::CodecError;
 use crate::internal::ffi::InternalSample;
 use crate::internal::key_hash::KeyHash;
-use crate::internal::plain_cdr2;
-use crate::internal::serdata::Serdata;
+use crate::internal::serdata::{Kind, Serdata, SerializationError};
 use crate::internal::sertype::Sertype;
+use crate::internal::type_support::deserialize_boxed;
 use crate::sample::SampleOrKeyInner as SampleOrKey;
 
 /// The size of the RTPS header in bytes.
@@ -35,10 +37,10 @@ pub unsafe extern "C" fn eqkey<T>(
 where
     T: crate::Topicable,
 {
-    let lhs = unsafe { &mut *(lhs as *mut Serdata<T>) };
-    let rhs = unsafe { &mut *(rhs as *mut Serdata<T>) };
+    let lhs = unsafe { &*lhs.cast::<Serdata<T>>() };
+    let rhs = unsafe { &*rhs.cast::<Serdata<T>>() };
 
-    lhs.key() == rhs.key()
+    lhs.has_same_key(rhs)
 }
 
 /// Returns the serialized size (in bytes) of the sample contained in the given
@@ -62,23 +64,15 @@ where
     .expect("serialized data out of bounds")
 }
 
-/// Deserializes a value directly into a [`Box`].
-fn deserialize_boxed<'de, T, D>(deserializer: D) -> Result<Box<T>, D::Error>
+/// Moves a [`Serdata`] to the heap or returns a null pointer if it could not be
+/// created.
+fn into_raw<T>(serdata: Result<Serdata<T>, SerializationError>) -> *mut cyclonedds_sys::ddsi_serdata
 where
-    T: serde::Deserialize<'de> + Default,
-    D: serde::Deserializer<'de>,
+    T: crate::Topicable,
 {
-    // NOTE: `extern "C"` tells the caller that this function cannot unwind,
-    // even when `T::default()` is compiled in another codegen unit. Keeping
-    // the call out of line lets the optimizer use the box as the return slot.
-    #[inline(never)]
-    extern "C" fn default_value<T: Default>() -> T {
-        T::default()
-    }
-
-    let mut value = Box::write(Box::new_uninit(), default_value::<T>());
-    T::deserialize_in_place(deserializer, &mut value)?;
-    Ok(value)
+    serdata.map_or(std::ptr::null_mut(), |serdata| {
+        Box::into_raw(Box::new(serdata)).cast()
+    })
 }
 
 fn deserialize_cdr<'de, T, BO>(bytes: &'de [u8]) -> Result<Box<T>, cdr_encoding::Error>
@@ -90,39 +84,66 @@ where
     deserialize_boxed(&mut decoder)
 }
 
+/// Creates a [`Serdata`] from a serialized sample or key.
+///
+/// Returns a null pointer if the data is invalid and logs the reason, because
+/// Cyclone only reports that the deserialization failed.
 pub(crate) fn from_ser_buffer<T>(
-    sertype: &crate::internal::sertype::Sertype<T>,
-    kind: crate::internal::serdata::Kind,
+    sertype: &Sertype<T>,
+    kind: Kind,
     buffer: &[u8],
 ) -> *mut cyclonedds_sys::ddsi_serdata
 where
     T: crate::Topicable,
 {
-    fn deserialize<T: crate::Topicable, BO: byteorder::ByteOrder>(
-        kind: crate::internal::serdata::Kind,
+    let serdata = deserialize(sertype, kind, buffer).inspect_err(|error| {
+        crate::internal::ffi::log_warning(&format!(
+            "unable to deserialize `{}`: {error}",
+            T::dds_type_name().as_ref()
+        ));
+    });
+    into_raw(serdata)
+}
+
+fn deserialize<T>(
+    sertype: &Sertype<T>,
+    kind: Kind,
+    buffer: &[u8],
+) -> Result<Serdata<T>, SerializationError>
+where
+    T: crate::Topicable,
+{
+    fn deserialize_plain<T: crate::Topicable, BO: byteorder::ByteOrder>(
+        kind: Kind,
         bytes: &[u8],
     ) -> Result<SampleOrKey<T>, cdr_encoding::Error> {
         match kind {
-            crate::internal::serdata::Kind::Key => {
-                deserialize_cdr::<T::Key, BO>(bytes).map(SampleOrKey::from_boxed_key)
-            }
-            crate::internal::serdata::Kind::Data => {
-                deserialize_cdr::<T, BO>(bytes).map(SampleOrKey::from_boxed_sample)
-            }
+            Kind::Key => deserialize_cdr::<T::Key, BO>(bytes).map(SampleOrKey::from_boxed_key),
+            Kind::Data => deserialize_cdr::<T, BO>(bytes).map(SampleOrKey::from_boxed_sample),
         }
     }
 
-    let Some((header, bytes)) = buffer.split_at_checked(DDSI_RTPS_HEADER_SIZE) else {
-        return std::ptr::null_mut();
-    };
+    if let Some(type_support) = sertype.type_support() {
+        let (sample, version) = match kind {
+            Kind::Key => type_support
+                .deserialize_key(buffer)
+                .map(|(key, version)| (SampleOrKey::from_boxed_key(key), version)),
+            Kind::Data => type_support
+                .deserialize_sample(buffer, sertype.prevent_type_widening)
+                .map(|(sample, version)| (SampleOrKey::from_boxed_sample(sample), version)),
+        }?;
+        return Serdata::with_version(sertype, sample, version);
+    }
+
+    let (header, bytes) = buffer
+        .split_at_checked(DDSI_RTPS_HEADER_SIZE)
+        .ok_or(CodecError::UnexpectedEnd)?;
     let sample = match header {
-        [0x0, 0x0, ..] => deserialize::<T, byteorder::BigEndian>(kind, bytes),
-        [0x0, 0x1, ..] => deserialize::<T, byteorder::LittleEndian>(kind, bytes),
-        _ => return std::ptr::null_mut(),
-    };
-    sample.map_or(std::ptr::null_mut(), |sample| {
-        Box::into_raw(Box::new(Serdata::new(sertype, sample))).cast()
-    })
+        [0x0, 0x0, ..] => deserialize_plain::<T, byteorder::BigEndian>(kind, bytes),
+        [0x0, 0x1, ..] => deserialize_plain::<T, byteorder::LittleEndian>(kind, bytes),
+        _ => return Err(CodecError::Malformed("unknown encapsulation").into()),
+    }?;
+    Serdata::new(sertype, sample)
 }
 
 fn copy_from_fragment(fragment_chain: &cyclonedds_sys::ddsi_rdata, size: usize) -> Option<Vec<u8>> {
@@ -266,6 +287,17 @@ pub(crate) fn from_keyhash_with_mode<T>(
 where
     T: crate::Topicable,
 {
+    if let Some(type_support) = sertype.type_support() {
+        if force_md5 {
+            return std::ptr::null_mut();
+        }
+        return type_support
+            .key_from_key_hash(&keyhash.value)
+            .map_or(std::ptr::null_mut(), |key| {
+                into_raw(Serdata::new(sertype, SampleOrKey::from_boxed_key(key)))
+            });
+    }
+
     let max_possible_serialized_size = T::Key::max_serialized_cdr_size();
 
     if force_md5 || max_possible_serialized_size > CdrSize::Bounded(16) {
@@ -273,13 +305,10 @@ where
         std::ptr::null_mut()
     } else {
         // The key hash is just the big-endian XCDR2 serialized form of the key.
-        deserialize_boxed(&mut plain_cdr2::Deserializer::new(&keyhash.value)).map_or(
-            std::ptr::null_mut(),
-            |key: Box<T::Key>| {
-                let serdata = Box::new(Serdata::new(sertype, SampleOrKey::from_boxed_key(key)));
-                Box::into_raw(serdata).cast()
-            },
-        )
+        deserialize_boxed(&mut plain_cdr2::Deserializer::new(&keyhash.value))
+            .map_or(std::ptr::null_mut(), |key: Box<T::Key>| {
+                into_raw(Serdata::new(sertype, SampleOrKey::from_boxed_key(key)))
+            })
     }
 }
 
@@ -334,9 +363,14 @@ where
     };
 
     let sertype = unsafe { &*sertype.cast::<Sertype<T>>() };
-    let serdata = Box::new(Serdata::new(sertype, sample));
-    match serdata.serialized() {
-        Ok(_) => Box::into_raw(serdata).cast(),
+    let serdata = Serdata::new(sertype, sample).and_then(|serdata| {
+        let length = serdata.serialized()?.len();
+        u32::try_from(length)
+            .map(|_length| serdata)
+            .map_err(|_error| CodecError::TooLong.into())
+    });
+    match serdata {
+        Ok(serdata) => Box::into_raw(Box::new(serdata)).cast(),
         Err(error) => {
             crate::internal::ffi::log_error(&format!(
                 "unable to serialize `{}`: {error}",
@@ -489,9 +523,11 @@ where
 
     let sertype = unsafe { &*(*serdata.inner.get()).type_.cast::<Sertype<T>>() };
 
-    let mut untyped_serdata = Box::new(Serdata::new(
+    let mut untyped_serdata = Box::new(Serdata::with_key_data(
         sertype,
         SampleOrKey::new_key(serdata.sample.as_ref().key().clone()),
+        serdata.version,
+        serdata.key_data.clone(),
     ));
     untyped_serdata.inner.get_mut().type_ = std::ptr::null_mut();
 
@@ -604,13 +640,20 @@ pub unsafe extern "C" fn get_keyhash<T>(
 ) where
     T: crate::Topicable,
 {
-    let serdata = unsafe { &mut *(serdata as *mut Serdata<T>) };
+    let serdata = unsafe { &*serdata.cast::<Serdata<T>>() };
     let keyhash = unsafe { &mut *keyhash };
 
-    // Cyclone DDS expects that the key hash is always set, so use MD5 if the key
-    // does not fit because the implementation of `CdrBounds` is incorrect.
-    let result = KeyHash::from_key::<T>(serdata.key(), force_md5)
-        .or_else(|| KeyHash::from_key::<T>(serdata.key(), true));
+    let result = match (&serdata.type_support, &serdata.key_data) {
+        (Some(type_support), Some(key_data)) => {
+            let use_md5 =
+                T::IS_KEYED && (force_md5 || T::FORCE_MD5_KEYHASH || type_support.requires_md5());
+            KeyHash::from_data(key_data, use_md5)
+        }
+        // Cyclone DDS expects that the key hash is always set, so use MD5 if the key
+        // does not fit because the implementation of `CdrBounds` is incorrect.
+        _ => KeyHash::from_key::<T>(serdata.sample.key(), force_md5)
+            .or_else(|| KeyHash::from_key::<T>(serdata.sample.key(), true)),
+    };
     if let Some(KeyHash(value)) = result {
         keyhash.value = value;
     }

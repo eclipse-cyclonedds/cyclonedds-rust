@@ -693,8 +693,22 @@ impl AsFfi for DataRepresentationKind {
 /// data representations. A reader and a writer only match if the reader accepts
 /// the data representation of the writer.
 ///
-/// Creating an entity fails if the type does not support one of the data
-/// representations.
+/// By default readers accept both data representations if the type supports
+/// them. Writers use [`Xcdr2`](DataRepresentationKind::Xcdr2) if the topic type
+/// contains optional members or types that are not
+/// [`Final`](crate::xtypes::Extensibility::Final), and
+/// [`Xcdr1`](DataRepresentationKind::Xcdr1) otherwise.
+///
+/// [`Xcdr2`](DataRepresentationKind::Xcdr2) requires a [type
+/// description](crate::Topicable::type_description).
+/// [`Xcdr1`](DataRepresentationKind::Xcdr1) can't be used if an
+/// [`Appendable`](crate::xtypes::Extensibility::Appendable) type is nested in
+/// the topic type, except for optional members. Creating an entity fails if the
+/// type does not support one of the data representations.
+///
+/// Selecting a data representation other than the default of the topic type makes
+/// the delivery within a process slower, because samples are then serialized and
+/// deserialized for every reader instead of being shared.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataRepresentation {
     /// The data representations in order of preference. Duplicates are ignored.
@@ -720,8 +734,9 @@ impl AsFfi for DataRepresentation {
 
 /// Determines whether a reader matches a writer that uses a different type.
 ///
-/// This has no effect if the type information is not available, unless
-/// `force_type_validation` is set.
+/// This has no effect if either of the types does not have a [type
+/// description](crate::Topicable::type_description), unless `force_type_validation`
+/// is set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeConsistencyEnforcement {
     /// The types have to be equivalent.

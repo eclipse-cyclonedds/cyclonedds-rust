@@ -1,7 +1,7 @@
 use md5::Digest;
 
 use crate::cdr_bounds::{CdrBounds, CdrSize};
-use crate::internal::plain_cdr2;
+use crate::internal::cdr::plain_cdr2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyHash(pub(crate) [u8; 16]);

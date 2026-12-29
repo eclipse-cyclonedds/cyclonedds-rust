@@ -575,7 +575,7 @@ mod tests {
     fn test_derived_bounds_are_exact() {
         use serde::Serialize;
 
-        use crate::internal::plain_cdr2;
+        use crate::internal::cdr::plain_cdr2;
 
         #[derive(CdrBounds, Serialize)]
         struct Unit;
@@ -656,7 +656,9 @@ mod tests {
             id: 1,
             bytes: [2; 3],
         };
-        let size = crate::internal::plain_cdr2::to_vec(&bytes).unwrap().len();
+        let size = crate::internal::cdr::plain_cdr2::to_vec(&bytes)
+            .unwrap()
+            .len();
         assert_eq!(size, 11);
         assert_eq!(Bytes::max_serialized_cdr_size(), CdrSize::Bounded(size));
     }

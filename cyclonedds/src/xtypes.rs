@@ -116,12 +116,49 @@
 mod error;
 pub(crate) mod schema;
 
+#[cfg(test)]
+mod tests;
+
 pub use error::DescribeError;
 pub use schema::{
     EnumBuilder, Extensibility, Member, Primitive, StructBuilder, Type, UnionBuilder, Variant,
 };
+pub(crate) use schema::{StructType, TypeKind};
+
+use crate::cdr_bounds::MAX_ALIGNMENT;
 
 type Result<T, E = DescribeError> = std::result::Result<T, E>;
+
+/// The version of the extended CDR encoding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Version {
+    /// XCDR version 1.
+    Xcdr1,
+    /// XCDR version 2.
+    Xcdr2,
+}
+
+impl Version {
+    /// The largest alignment that is used in this encoding.
+    pub(crate) const fn max_alignment(self) -> usize {
+        match self {
+            Self::Xcdr1 => 8,
+            Self::Xcdr2 => MAX_ALIGNMENT,
+        }
+    }
+
+    /// The number of bytes that are needed in front of a value at `position`
+    /// given its natural alignment, which has to be a power of two.
+    #[inline]
+    pub(crate) const fn padding(self, position: usize, alignment: usize) -> usize {
+        debug_assert!(
+            alignment.is_power_of_two(),
+            "the alignment should be a power of two"
+        );
+        // This is called for every value, so avoid a division.
+        position.wrapping_neg() & (alignment - 1) & (self.max_alignment() - 1)
+    }
+}
 
 /// The level of nesting from which on a type is considered to be recursive.
 const MAX_DEPTH: usize = 64;
