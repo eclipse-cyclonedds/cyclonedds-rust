@@ -365,6 +365,27 @@ pub fn dds_qos_set_reader_data_lifecycle(
     }
 }
 
+/// Writes an error to the log of Cyclone DDS.
+///
+/// This is used for details which can't be represented by
+/// [`Error`](crate::Error).
+pub fn log_error(message: &str) {
+    // The message can contain arbitrary names, so it must not be the format.
+    let Ok(message) = std::ffi::CString::new(message.replace('\0', "\\0")) else {
+        return;
+    };
+    unsafe {
+        cyclonedds_sys::dds_log(
+            cyclonedds_sys::DDS_LC_ERROR,
+            c"cyclonedds-rust".as_ptr(),
+            0,
+            c"cyclonedds-rust".as_ptr(),
+            c"%s\n".as_ptr(),
+            message.as_ptr(),
+        );
+    }
+}
+
 pub fn dds_qos_set_entity_name(qos: &mut cyclonedds_sys::dds_qos_t, name: &std::ffi::CStr) {
     unsafe {
         cyclonedds_sys::dds_qset_entity_name(qos, name.as_ptr());

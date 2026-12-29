@@ -291,6 +291,11 @@ where
 
 /// Constructs a [`Serdata`] from a sample pointer, given a serialization kind.
 ///
+/// Returns a null pointer if the sample can't be serialized and logs the
+/// reason, because Cyclone only reports a generic error. The serialized
+/// data is stored in the [`Serdata`] because the operations that Cyclone uses to
+/// access it are not able to report an error.
+///
 /// ## Safety
 /// `sertype` must be a valid, non-null pointer to a heap-allocated [`Sertype`].
 pub unsafe extern "C" fn from_sample<T>(
@@ -302,40 +307,33 @@ where
     T: crate::Topicable,
 {
     let sample = unsafe { &*(sample.cast::<InternalSample<'_, T>>()) };
-    match (crate::internal::serdata::Kind::try_from(kind), sample) {
+    let sample = match (crate::internal::serdata::Kind::try_from(kind), sample) {
         (Ok(crate::internal::serdata::Kind::Data), InternalSample::SampleRef(sample)) => {
-            let sertype = unsafe { &mut *(sertype as *mut Sertype<T>) };
-
-            let sample = SampleOrKey::new_sample((*sample).clone());
-            let serdata = Box::new(Serdata::new(sertype, sample));
-
-            Box::into_raw(serdata).cast()
+            SampleOrKey::new_sample((*sample).clone())
         }
         (Ok(crate::internal::serdata::Kind::Data), InternalSample::Sample(sample)) => {
-            let sertype = unsafe { &mut *(sertype as *mut Sertype<T>) };
-
-            let sample = SampleOrKey::new_sample(sample.clone());
-            let serdata = Box::new(Serdata::new(sertype, sample));
-
-            Box::into_raw(serdata).cast()
+            SampleOrKey::new_sample(sample.clone())
         }
         (Ok(crate::internal::serdata::Kind::Key), InternalSample::KeyRef(key)) => {
-            let sertype = unsafe { &mut *(sertype as *mut Sertype<T>) };
-
-            let key = SampleOrKey::new_key((*key).clone());
-            let serdata = Box::new(Serdata::new(sertype, key));
-
-            Box::into_raw(serdata).cast()
+            SampleOrKey::new_key((*key).clone())
         }
         (Ok(crate::internal::serdata::Kind::Key), InternalSample::Key(key)) => {
-            let sertype = unsafe { &mut *(sertype as *mut Sertype<T>) };
-
-            let key = SampleOrKey::new_key(key.clone());
-            let serdata = Box::new(Serdata::new(sertype, key));
-
-            Box::into_raw(serdata).cast()
+            SampleOrKey::new_key(key.clone())
         }
-        _ => std::ptr::null_mut(),
+        _ => return std::ptr::null_mut(),
+    };
+
+    let sertype = unsafe { &mut *(sertype as *mut Sertype<T>) };
+    let mut serdata = Box::new(Serdata::new(sertype, sample));
+    match serdata.serialized() {
+        Ok(_) => Box::into_raw(serdata).cast(),
+        Err(error) => {
+            crate::internal::ffi::log_error(&format!(
+                "unable to serialize `{}`: {error}",
+                T::dds_type_name().as_ref()
+            ));
+            std::ptr::null_mut()
+        }
     }
 }
 

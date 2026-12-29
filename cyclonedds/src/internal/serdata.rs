@@ -6,6 +6,22 @@ use crate::internal::sertype::Sertype;
 use crate::internal::traits::{CdrHeader, Hash32};
 use crate::sample::SampleOrKeyInner as SampleOrKey;
 
+/// The reason why a sample could not be serialized.
+#[derive(Debug)]
+pub struct SerializationError(String);
+
+impl std::fmt::Display for SerializationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<cdr_encoding::Error> for SerializationError {
+    fn from(error: cdr_encoding::Error) -> Self {
+        Self(error.to_string())
+    }
+}
+
 /// The extension point for wrapping [`cyclonedds_sys::ddsi_serdata`].
 #[repr(C)]
 #[derive(Debug)]
@@ -49,67 +65,47 @@ where
         self.sample.as_ref().key()
     }
 
-    pub fn serialized(&mut self) -> Result<&[u8], cdr_encoding::Error> {
-        // NOTE: this initially used self.serialized_sample.get_or_init() but since the
-        // serialization can fail this has to be done as follows.
-        //
-        // TODO: swap this out for `get_or_try_init()` when that is available.
-        if let Some(serialized_sample) = self.serialized_sample.get() {
-            Ok(serialized_sample)
-        } else {
-            let mut serialized: Vec<_> =
-                byteorder::NativeEndian::cdr_header().into_iter().collect();
-            match self.sample.as_ref() {
-                SampleOrKey::Sample { sample, .. } => cdr_encoding::to_writer::<
-                    _,
-                    byteorder::NativeEndian,
-                    _,
-                >(&mut serialized, sample),
-                SampleOrKey::Key { key, .. } => {
-                    cdr_encoding::to_writer::<_, byteorder::NativeEndian, _>(&mut serialized, key)
-                }
+    /// Serializes the sample including the encapsulation header.
+    fn serialize(&self, capacity: usize) -> Result<Vec<u8>, SerializationError> {
+        let mut serialized = Vec::with_capacity(capacity);
+        serialized.extend(&byteorder::NativeEndian::cdr_header());
+        match self.sample.as_ref() {
+            SampleOrKey::Sample { sample, .. } => {
+                cdr_encoding::to_writer::<_, byteorder::NativeEndian, _>(&mut serialized, sample)
             }
-            .map(|()| {
-                // SAFETY: guaranteed because in this branch the serialized sample is unset.
-                self.serialized_sample.set(serialized).unwrap();
-                // SAFETY: guaranteed because the set call was successful by here.
-                self.serialized_sample.get().unwrap().as_ref()
-            })
+            SampleOrKey::Key { key, .. } => {
+                cdr_encoding::to_writer::<_, byteorder::NativeEndian, _>(&mut serialized, key)
+            }
         }
+        .map_err(SerializationError::from)?;
+        Ok(serialized)
     }
 
-    pub fn serialized_with_size_hint(&mut self, size: usize) -> Result<&[u8], cdr_encoding::Error> {
-        if let Some(serialized_sample) = self.serialized_sample.get_mut() {
-            serialized_sample.resize(size.max(serialized_sample.len()), 0);
-        }
+    pub fn serialized(&mut self) -> Result<&[u8], SerializationError> {
+        self.serialized_with_size_hint(0)
+    }
 
-        // NOTE: this initially used self.serialized_sample.get_or_init() but since the
-        // serialization can fail this has to be done as follows.
-        //
-        // TODO: swap this out for `get_or_try_init()` when that is available.
-        if let Some(serialized_sample) = self.serialized_sample.get() {
-            Ok(serialized_sample)
-        } else {
-            let mut serialized = Vec::with_capacity(size);
-            serialized.extend(&byteorder::NativeEndian::cdr_header());
-            match self.sample.as_ref() {
-                SampleOrKey::Sample { sample, .. } => cdr_encoding::to_writer::<
-                    _,
-                    byteorder::NativeEndian,
-                    _,
-                >(&mut serialized, sample),
-                SampleOrKey::Key { key, .. } => {
-                    cdr_encoding::to_writer::<_, byteorder::NativeEndian, _>(&mut serialized, key)
-                }
+    pub fn serialized_with_size_hint(&mut self, size: usize) -> Result<&[u8], SerializationError> {
+        // Do not modify the serialized sample unless it is necessary because Cyclone
+        // DDS may still refer to it.
+        let is_complete = self
+            .serialized_sample
+            .get()
+            .is_some_and(|serialized| serialized.len() >= size);
+        if !is_complete {
+            // NOTE: `get_or_init()` can't be used because the serialization can fail.
+            //
+            // TODO: swap this out for `get_or_try_init()` when that is available.
+            let mut serialized = match self.serialized_sample.take() {
+                Some(serialized) => serialized,
+                None => self.serialize(size)?,
+            };
+            if serialized.len() < size {
+                serialized.resize(size, 0);
             }
-            .map(|()| {
-                serialized.resize(size.max(serialized.len()), 0);
-                // SAFETY: guaranteed because in this branch the serialized sample is unset.
-                self.serialized_sample.set(serialized).unwrap();
-                // SAFETY: guaranteed because the set call was successful by here.
-                self.serialized_sample.get().unwrap().as_ref()
-            })
+            self.serialized_sample = serialized.into();
         }
+        Ok(self.serialized_sample.get_or_init(Vec::new))
     }
 
     /// Get the kind associated with this serdata.

@@ -1973,3 +1973,36 @@ fn test_from_ser_iov_with_msg_iovlen_t_out_of_bounds() {
     crate::internal::ffi::ddsi_sertype_unref(&mut sertype.inner);
     let _ = Box::into_raw(sertype);
 }
+
+/// Samples that can't be serialized are reported when they are written, because
+/// the later stages are not able to return an error.
+#[test]
+fn test_serialization_errors_are_returned() {
+    #[derive(Clone, Debug, Default, serde::Deserialize)]
+    struct Unserializable;
+
+    impl serde::Serialize for Unserializable {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("not supported"))
+        }
+    }
+
+    impl crate::Topicable for Unserializable {
+        type Key = ();
+
+        fn from_key((): &()) -> Self {
+            Self
+        }
+
+        fn as_key(&self) {}
+    }
+
+    let domain = crate::Domain::new(crate::tests::domain::unique_id()).unwrap();
+    let participant = crate::Participant::new(&domain).unwrap();
+    let topic = crate::Topic::<Unserializable>::new(&participant, "unserializable").unwrap();
+    let writer = crate::Writer::new(&topic).unwrap();
+    assert_eq!(
+        writer.write(&Unserializable),
+        Err(crate::Error::BadParameter)
+    );
+}
