@@ -352,12 +352,12 @@ For now, the MSRV is the latest stable Rust version at the time of release.
 [cyclonedds-homepage]: https://cyclonedds.io
 [cyclonedds-homepage-shield]: https://shieldcn.dev/badge/web-cyclonedds.io-blue.svg?no-track&mode=light&logo=lu%3ATornado&size=xs
 [dds-spec]: https://www.omg.org/spec/DDS/1.4/About-DDS/
-[docs-xtype]: https://docs.rs/eclipse-cyclonedds/latest/cyclonedds/derive.XType.html
-[docs-xtypes]: https://docs.rs/eclipse-cyclonedds/latest/cyclonedds/xtypes/index.html
 [dds-xtypes-spec]: https://www.omg.org/spec/DDS-XTypes/1.3/
 [ddsi-rtps-spec]: https://www.omg.org/spec/DDSI-RTPS/
 [deps.rs]: https://deps.rs/repo/github/eclipse-cyclonedds/cyclonedds-rust
 [deps.rs-shield]: https://deps.rs/repo/github/eclipse-cyclonedds/cyclonedds-rust/status.svg
+[docs-xtype]: https://docs.rs/eclipse-cyclonedds/latest/cyclonedds/derive.XType.html
+[docs-xtypes]: https://docs.rs/eclipse-cyclonedds/latest/cyclonedds/xtypes/index.html
 [docs.rs]: https://docs.rs/eclipse-cyclonedds
 [docs.rs-shield]: https://docs.rs/eclipse-cyclonedds/badge.svg
 [omg-dds-wiki]: https://www.omgwiki.org/ddsf/doku.php?id=ddsf:public:guidebook:01_front:4_toc

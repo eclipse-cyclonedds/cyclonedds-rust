@@ -1486,8 +1486,8 @@ where
         assert_eq!(wait_for(|| c.take(version)), payload, "{representation:?}");
         writer.dispose(&sample.as_key()).unwrap();
         assert_eq!(
-            wait_for(|| c.take_instance_state()),
-            cyclonedds_sys::dds_instance_state_DDS_IST_NOT_ALIVE_DISPOSED,
+            i64::from(wait_for(|| c.take_instance_state())),
+            i64::from(cyclonedds_sys::DDS_NOT_ALIVE_DISPOSED_INSTANCE_STATE),
             "{representation:?}"
         );
         drop(writer);
