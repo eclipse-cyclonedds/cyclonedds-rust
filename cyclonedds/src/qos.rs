@@ -53,6 +53,8 @@ pub struct QoS {
     writer_data_lifecycle: Option<policy::WriterDataLifecycle>,
     reader_data_lifecycle: Option<policy::ReaderDataLifecycle>,
     entity_name: Option<policy::EntityName>,
+    data_representation: Option<policy::DataRepresentation>,
+    type_consistency_enforcement: Option<policy::TypeConsistencyEnforcement>,
 }
 
 impl std::default::Default for QoS {
@@ -85,6 +87,8 @@ impl std::default::Default for QoS {
             writer_data_lifecycle: Option::default(),
             reader_data_lifecycle: Option::default(),
             entity_name: Option::default(),
+            data_representation: Option::default(),
+            type_consistency_enforcement: Option::default(),
         }
     }
 }
@@ -586,6 +590,54 @@ impl QoS {
         self.entity_name = Some(entity_name);
         self
     }
+
+    /// Sets the [`DataRepresentation`](policy::DataRepresentation) policy.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use cyclonedds::QoS;
+    /// use cyclonedds::qos::policy;
+    ///
+    /// let qos = QoS::new().with_data_representation(policy::DataRepresentation {
+    ///     value: vec![policy::DataRepresentationKind::Xcdr2],
+    /// });
+    /// ```
+    #[must_use]
+    pub fn with_data_representation(
+        mut self,
+        data_representation: policy::DataRepresentation,
+    ) -> Self {
+        ffi::dds_qos_set_data_representation(&mut self.inner, &data_representation.as_ffi());
+        self.data_representation = Some(data_representation);
+        self
+    }
+
+    /// Sets the
+    /// [`TypeConsistencyEnforcement`](policy::TypeConsistencyEnforcement)
+    /// policy.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use cyclonedds::QoS;
+    /// use cyclonedds::qos::policy;
+    ///
+    /// let qos = QoS::new().with_type_consistency_enforcement(
+    ///     policy::TypeConsistencyEnforcement::DisallowTypeCoercion {
+    ///         force_type_validation: true,
+    ///     },
+    /// );
+    /// ```
+    #[must_use]
+    pub fn with_type_consistency_enforcement(
+        mut self,
+        type_consistency_enforcement: policy::TypeConsistencyEnforcement,
+    ) -> Self {
+        ffi::dds_qos_set_type_consistency(&mut self.inner, &type_consistency_enforcement.as_ffi());
+        self.type_consistency_enforcement = Some(type_consistency_enforcement);
+        self
+    }
 }
 
 impl Drop for QoS {
@@ -977,5 +1029,60 @@ mod tests {
             name: "\0".to_string(),
         };
         let _ = QoS::new().with_entity_name(entity_name);
+    }
+
+    #[test]
+    fn test_qos_set_data_representation() {
+        use policy::DataRepresentationKind::{Xcdr1, Xcdr2};
+        let data_representation = policy::DataRepresentation {
+            value: vec![Xcdr2, Xcdr1],
+        };
+        let qos = QoS::new().with_data_representation(data_representation.clone());
+        assert_eq!(qos.data_representation, Some(data_representation));
+        assert_eq!(ffi::tests::data_representation(&qos.inner), [2, 0]);
+    }
+
+    /// Cyclone DDS 11.1.1 reads out of bounds if it has to remove duplicates.
+    #[test]
+    fn test_qos_set_data_representation_ignores_duplicates() {
+        use policy::DataRepresentationKind::{Xcdr1, Xcdr2};
+        for (value, expected) in [
+            (vec![Xcdr1, Xcdr1, Xcdr2], vec![0, 2]),
+            (vec![Xcdr2, Xcdr1, Xcdr2, Xcdr1], vec![2, 0]),
+            (vec![Xcdr2, Xcdr2], vec![2]),
+        ] {
+            let data_representation = policy::DataRepresentation { value };
+            assert_eq!(data_representation.as_ffi(), expected);
+
+            let qos = QoS::new().with_data_representation(data_representation);
+            assert_eq!(ffi::tests::data_representation(&qos.inner), expected);
+        }
+    }
+
+    #[test]
+    fn test_qos_set_type_consistency_enforcement() {
+        for type_consistency_enforcement in [
+            policy::TypeConsistencyEnforcement::default(),
+            policy::TypeConsistencyEnforcement::DisallowTypeCoercion {
+                force_type_validation: true,
+            },
+            policy::TypeConsistencyEnforcement::AllowTypeCoercion {
+                ignore_sequence_bounds: false,
+                ignore_string_bounds: true,
+                ignore_member_names: true,
+                prevent_type_widening: true,
+                force_type_validation: true,
+            },
+        ] {
+            let qos = QoS::new().with_type_consistency_enforcement(type_consistency_enforcement);
+            assert_eq!(
+                qos.type_consistency_enforcement,
+                Some(type_consistency_enforcement)
+            );
+            assert_eq!(
+                format!("{:?}", ffi::tests::type_consistency(&qos.inner)),
+                format!("{:?}", type_consistency_enforcement.as_ffi())
+            );
+        }
     }
 }

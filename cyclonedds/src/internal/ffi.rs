@@ -374,6 +374,37 @@ pub fn dds_qos_set_reader_data_lifecycle(
     }
 }
 
+pub fn dds_qos_set_data_representation(
+    qos: &mut cyclonedds_sys::dds_qos_t,
+    representations: &[cyclonedds_sys::dds_data_representation_id_t],
+) {
+    let n = u32::try_from(representations.len()).expect("too many data representations supplied");
+    unsafe { cyclonedds_sys::dds_qset_data_representation(qos, n, representations.as_ptr()) }
+}
+
+pub fn dds_qos_set_type_consistency(
+    qos: &mut cyclonedds_sys::dds_qos_t,
+    type_consistency: &cyclonedds_sys::dds_type_consistency_enforcement_qospolicy,
+) {
+    unsafe {
+        cyclonedds_sys::dds_qset_type_consistency(
+            qos,
+            type_consistency.kind,
+            type_consistency.ignore_sequence_bounds,
+            type_consistency.ignore_string_bounds,
+            type_consistency.ignore_member_names,
+            type_consistency.prevent_type_widening,
+            type_consistency.force_type_validation,
+        );
+    }
+}
+
+pub fn dds_qos_set_entity_name(qos: &mut cyclonedds_sys::dds_qos_t, name: &std::ffi::CStr) {
+    unsafe {
+        cyclonedds_sys::dds_qset_entity_name(qos, name.as_ptr());
+    }
+}
+
 /// Writes an error to the log of Cyclone DDS.
 ///
 /// This is used for details which can't be represented by
@@ -392,12 +423,6 @@ pub fn log_error(message: &str) {
             c"%s\n".as_ptr(),
             message.as_ptr(),
         );
-    }
-}
-
-pub fn dds_qos_set_entity_name(qos: &mut cyclonedds_sys::dds_qos_t, name: &std::ffi::CStr) {
-    unsafe {
-        cyclonedds_sys::dds_qset_entity_name(qos, name.as_ptr());
     }
 }
 
@@ -1126,4 +1151,4 @@ pub fn dds_waitset_wait_until<'a, A>(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

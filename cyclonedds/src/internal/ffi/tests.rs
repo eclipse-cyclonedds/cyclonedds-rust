@@ -1936,6 +1936,43 @@ fn test_from_ser_iov_with_msg_iovlen_t_out_of_bounds() {
     let _ = Box::into_raw(sertype);
 }
 
+/// Returns the data representations of a QoS object.
+pub fn data_representation(
+    qos: &cyclonedds_sys::dds_qos_t,
+) -> Vec<cyclonedds_sys::dds_data_representation_id_t> {
+    let mut count = 0;
+    let mut values = std::ptr::null_mut();
+    unsafe {
+        assert!(cyclonedds_sys::dds_qget_data_representation(
+            qos,
+            &raw mut count,
+            &raw mut values
+        ));
+        let result = std::slice::from_raw_parts(values, count as usize).to_vec();
+        cyclonedds_sys::dds_free(values.cast());
+        result
+    }
+}
+
+/// Returns the type consistency enforcement policy of a QoS object.
+pub fn type_consistency(
+    qos: &cyclonedds_sys::dds_qos_t,
+) -> cyclonedds_sys::dds_type_consistency_enforcement_qospolicy {
+    let mut result = cyclonedds_sys::dds_type_consistency_enforcement_qospolicy::default();
+    unsafe {
+        assert!(cyclonedds_sys::dds_qget_type_consistency(
+            qos,
+            &raw mut result.kind,
+            &raw mut result.ignore_sequence_bounds,
+            &raw mut result.ignore_string_bounds,
+            &raw mut result.ignore_member_names,
+            &raw mut result.prevent_type_widening,
+            &raw mut result.force_type_validation,
+        ));
+    }
+    result
+}
+
 /// Samples that can't be serialized are reported when they are written, because
 /// the later stages are not able to return an error.
 #[test]
