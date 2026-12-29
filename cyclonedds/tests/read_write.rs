@@ -5,11 +5,55 @@
 // readability or ergonomics.
 #![cfg_attr(test, allow(clippy::indexing_slicing))]
 
+use std::time::{Duration, Instant};
+
 use cyclonedds as dds;
 use cyclonedds::cdr_bounds::CdrBounds;
-use cyclonedds::entity::Entity;
+use cyclonedds::qos::policy::{Durability, History, Reliability};
 
 mod common;
+
+fn network_qos() -> dds::QoS {
+    dds::QoS::new()
+        .with_history(History::KeepAll)
+        .with_durability(Durability::TransientLocal)
+        .with_reliability(Reliability::Reliable {
+            max_blocking_time: dds::Duration::from_secs(1),
+        })
+}
+
+fn wait_for(description: &str, mut ready: impl FnMut() -> dds::Result<bool>) -> dds::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !ready()? {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {description}"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Ok(())
+}
+
+fn wait_for_matching<T: dds::Topicable>(
+    reader: &dds::Reader<'_, '_, '_, T>,
+    writer: &dds::Writer<'_, '_, '_, T>,
+) -> dds::Result<()> {
+    // Discovery across domains is asynchronous in both directions. The reader
+    // can still drop data from an unknown writer after the writer has matched.
+    wait_for("the reader and writer to match each other", || {
+        Ok(!reader.matched_publications()?.is_empty()
+            && !writer.matched_subscriptions()?.is_empty())
+    })
+}
+
+fn wait_for_samples<T: dds::Topicable>(
+    reader: &dds::Reader<'_, '_, '_, T>,
+    count: usize,
+) -> dds::Result<()> {
+    wait_for(&format!("the reader to receive {count} samples"), || {
+        Ok(reader.peek()?.len() >= count)
+    })
+}
 
 /// Verify round-trip read/write with keyhash generation enabled across two
 /// externally matched domains.
@@ -48,25 +92,19 @@ fn read_write_generate_keyhash() -> dds::Result<()> {
          </Domain>"
     );
 
-    let qos = dds::QoS::new()
-        .with_history(dds::qos::policy::History::KeepAll)
-        .with_durability(dds::qos::policy::Durability::TransientLocal);
+    let qos = network_qos();
 
     let domain = dds::Domain::new_with_xml_config(domain_id_01, config)?;
-    let participant = dds::Participant::builder(&domain).with_qos(&qos).build()?;
+    let participant = dds::Participant::new(&domain)?;
     let topic = dds::Topic::<common::topic::Data>::new(&participant, &topic_name)?;
-    let reader = dds::Reader::new(&topic)?;
+    let reader = dds::Reader::builder(&topic).with_qos(&qos).build()?;
 
     let domain = dds::Domain::new_with_xml_config(domain_id_02, config)?;
-    let participant = dds::Participant::builder(&domain).with_qos(&qos).build()?;
+    let participant = dds::Participant::new(&domain)?;
     let topic = dds::Topic::<common::topic::Data>::new(&participant, &topic_name)?;
-    let writer = dds::Writer::new(&topic)?;
+    let writer = dds::Writer::builder(&topic).with_qos(&qos).build()?;
 
-    writer.set_status_mask(dds::Status::PublicationMatched)?;
-    let mut waitset = dds::WaitSet::<()>::new(&participant)?;
-    waitset.attach(&writer, None)?;
-    waitset.wait(std::time::Duration::from_secs(1).try_into()?)?;
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    wait_for_matching(&reader, &writer)?;
 
     let sample = common::topic::Data {
         x: 12,
@@ -75,9 +113,7 @@ fn read_write_generate_keyhash() -> dds::Result<()> {
     };
     writer.write(&sample)?;
 
-    while reader.peek()?.is_empty() {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    wait_for_samples(&reader, 1)?;
 
     let samples = reader.read()?;
     assert_eq!(samples.len(), 1);
@@ -188,25 +224,19 @@ fn read_write() -> dds::Result<()> {
         </Domain>"
     );
 
-    let qos = dds::QoS::new()
-        .with_history(dds::qos::policy::History::KeepAll)
-        .with_durability(dds::qos::policy::Durability::TransientLocal);
+    let qos = network_qos();
 
     let domain = dds::Domain::new_with_xml_config(domain_id_01, config)?;
-    let participant = dds::Participant::builder(&domain).with_qos(&qos).build()?;
+    let participant = dds::Participant::new(&domain)?;
     let topic = dds::Topic::<common::topic::Data>::new(&participant, &topic_name)?;
-    let reader = dds::Reader::new(&topic)?;
+    let reader = dds::Reader::builder(&topic).with_qos(&qos).build()?;
 
     let domain = dds::Domain::new_with_xml_config(domain_id_02, config)?;
-    let participant = dds::Participant::builder(&domain).with_qos(&qos).build()?;
+    let participant = dds::Participant::new(&domain)?;
     let topic = dds::Topic::new(&participant, &topic_name)?;
-    let writer = dds::Writer::new(&topic)?;
+    let writer = dds::Writer::builder(&topic).with_qos(&qos).build()?;
 
-    writer.set_status_mask(dds::Status::PublicationMatched)?;
-    let mut waitset = dds::WaitSet::<()>::new(&participant)?;
-    waitset.attach(&writer, None)?;
-    waitset.wait(std::time::Duration::from_secs(1).try_into()?)?;
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    wait_for_matching(&reader, &writer)?;
 
     let sample = common::topic::Data {
         x: 12,
@@ -215,9 +245,7 @@ fn read_write() -> dds::Result<()> {
     };
     writer.write(&sample)?;
 
-    while reader.peek()?.is_empty() {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    wait_for_samples(&reader, 1)?;
 
     let samples = reader.take()?;
     assert_eq!(samples.len(), 1);
@@ -236,9 +264,7 @@ fn read_write() -> dds::Result<()> {
     writer.write(&sample_01)?;
     writer.write(&sample_02)?;
 
-    while reader.peek()?.len() < 2 {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    wait_for_samples(&reader, 2)?;
     let samples = reader.read()?;
 
     assert_eq!(samples.len(), 2);
@@ -252,9 +278,7 @@ fn read_write() -> dds::Result<()> {
     };
     writer.write(&sample_03)?;
 
-    while reader.peek()?.len() < 3 {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    wait_for_samples(&reader, 3)?;
     let samples = reader.take()?;
 
     assert_eq!(samples.len(), 3);
@@ -341,25 +365,19 @@ fn read_write_generate_keyhash_unbounded_keyed_data() -> dds::Result<()> {
          </Domain>"
     );
 
-    let qos = dds::QoS::new()
-        .with_history(dds::qos::policy::History::KeepAll)
-        .with_durability(dds::qos::policy::Durability::TransientLocal);
+    let qos = network_qos();
 
     let domain = dds::Domain::new_with_xml_config(domain_id_01, config)?;
-    let participant = dds::Participant::builder(&domain).with_qos(&qos).build()?;
+    let participant = dds::Participant::new(&domain)?;
     let topic = dds::Topic::<UnboundedKeyedData>::new(&participant, &topic_name)?;
-    let reader = dds::Reader::new(&topic)?;
+    let reader = dds::Reader::builder(&topic).with_qos(&qos).build()?;
 
     let domain = dds::Domain::new_with_xml_config(domain_id_02, config)?;
-    let participant = dds::Participant::builder(&domain).with_qos(&qos).build()?;
+    let participant = dds::Participant::new(&domain)?;
     let topic = dds::Topic::<UnboundedKeyedData>::new(&participant, &topic_name)?;
-    let writer = dds::Writer::new(&topic)?;
+    let writer = dds::Writer::builder(&topic).with_qos(&qos).build()?;
 
-    writer.set_status_mask(dds::Status::PublicationMatched)?;
-    let mut waitset = dds::WaitSet::<()>::new(&participant)?;
-    waitset.attach(&writer, None)?;
-    waitset.wait(std::time::Duration::from_secs(1).try_into()?)?;
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    wait_for_matching(&reader, &writer)?;
 
     let sample = UnboundedKeyedData {
         x: 12,
@@ -369,11 +387,9 @@ fn read_write_generate_keyhash_unbounded_keyed_data() -> dds::Result<()> {
     };
     writer.write(&sample)?;
 
-    while reader.peek()?.is_empty() {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    wait_for_samples(&reader, 1)?;
 
-    let samples = reader.read()?;
+    let samples = reader.take()?;
     assert_eq!(samples.len(), 1);
     assert_eq!(*samples[0], sample);
 
@@ -386,9 +402,7 @@ fn read_write_generate_keyhash_unbounded_keyed_data() -> dds::Result<()> {
     };
     writer.write(&sample)?;
 
-    while reader.peek()?.is_empty() {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    wait_for_samples(&reader, 1)?;
 
     let samples = reader.read()?;
     assert_eq!(samples.len(), 1);
