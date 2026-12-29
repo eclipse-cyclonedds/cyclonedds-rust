@@ -5,6 +5,8 @@
 //! and the set of interface functions are registered with Cyclone through the
 //! [`cyclonedds_sys::ddsi_sertype`].
 
+use std::cell::UnsafeCell;
+
 use crate::internal::ffi;
 
 /// The extension point for wrapping [`cyclonedds_sys::ddsi_sertype`].
@@ -14,7 +16,13 @@ pub struct Sertype<T>
 where
     T: crate::Topicable,
 {
-    pub(crate) inner: cyclonedds_sys::ddsi_sertype,
+    /// The part that is shared with Cyclone DDS.
+    ///
+    /// Other threads can change the reference count at any time, even while
+    /// there is a shared reference to the [`Sertype`]. So this requires an
+    /// [`UnsafeCell`], and there must not be any reference to its contents
+    /// unless the [`Sertype`] is not shared.
+    pub(crate) inner: UnsafeCell<cyclonedds_sys::ddsi_sertype>,
     phantom: std::marker::PhantomData<T>,
 }
 
@@ -87,7 +95,7 @@ where
         );
 
         Sertype {
-            inner,
+            inner: inner.into(),
             phantom: std::marker::PhantomData,
         }
     }
@@ -98,6 +106,6 @@ where
     T: crate::Topicable,
 {
     fn drop(&mut self) {
-        ffi::ddsi_sertype_fini(&mut self.inner);
+        ffi::ddsi_sertype_fini(self.inner.get_mut());
     }
 }

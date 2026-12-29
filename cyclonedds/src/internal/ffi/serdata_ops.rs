@@ -183,7 +183,7 @@ pub unsafe extern "C" fn from_ser<T>(
 where
     T: crate::Topicable,
 {
-    let sertype = unsafe { &mut *(sertype as *mut Sertype<T>) };
+    let sertype = unsafe { &*sertype.cast::<Sertype<T>>() };
 
     if fragment_chain.is_null() {
         return std::ptr::null_mut();
@@ -220,7 +220,7 @@ pub unsafe extern "C" fn from_ser_iov<T>(
 where
     T: crate::Topicable,
 {
-    let sertype = unsafe { &mut *(sertype as *mut Sertype<T>) };
+    let sertype = unsafe { &*sertype.cast::<Sertype<T>>() };
 
     crate::internal::serdata::Kind::try_from(kind).map_or(std::ptr::null_mut(), |kind| {
         let mut buffer: Vec<u8> = Vec::with_capacity(size);
@@ -293,7 +293,7 @@ where
     T: crate::Topicable,
 {
     let force_md5 = T::FORCE_MD5_KEYHASH;
-    let sertype = unsafe { &mut *(sertype as *mut Sertype<T>) };
+    let sertype = unsafe { &*sertype.cast::<Sertype<T>>() };
     let keyhash = unsafe { &*keyhash };
 
     from_keyhash_with_mode::<T>(sertype, keyhash, force_md5)
@@ -333,7 +333,7 @@ where
         _ => return std::ptr::null_mut(),
     };
 
-    let sertype = unsafe { &mut *(sertype as *mut Sertype<T>) };
+    let sertype = unsafe { &*sertype.cast::<Sertype<T>>() };
     let mut serdata = Box::new(Serdata::new(sertype, sample));
     match serdata.serialized() {
         Ok(_) => Box::into_raw(serdata).cast(),
@@ -485,7 +485,7 @@ where
 {
     let serdata = unsafe { &mut *(serdata as *mut Serdata<T>) };
 
-    let sertype = unsafe { &mut *(serdata.inner.type_ as *mut Sertype<T>) };
+    let sertype = unsafe { &*serdata.inner.type_.cast::<Sertype<T>>() };
 
     let mut untyped_serdata = Box::new(Serdata::new(
         sertype,

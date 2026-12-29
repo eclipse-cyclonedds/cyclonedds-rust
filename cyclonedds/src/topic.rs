@@ -174,12 +174,12 @@ where
                 let inner = ffi::dds_create_topic(
                     self.participant.inner,
                     &name,
-                    &mut &mut sertype.inner,
+                    &mut sertype.inner.get_mut(),
                     self.qos.map(|qos| &qos.inner),
                     listener.as_ref(),
                 )
                 .inspect_err(|_| {
-                    ffi::ddsi_sertype_unref(&mut sertype.inner);
+                    ffi::ddsi_sertype_unref(sertype.inner.get_mut());
                 })?;
 
                 Ok(Topic {

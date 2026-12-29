@@ -22,6 +22,8 @@ pub use listener::{
     dds_listener_set_sample_rejected, dds_listener_set_subscription_matched, dds_set_listener,
 };
 
+use std::cell::UnsafeCell;
+
 use crate::Result;
 use crate::error::IntoError;
 
@@ -77,12 +79,12 @@ pub fn dds_set_status_mask(entity: cyclonedds_sys::dds_entity_t, mask: u32) -> R
 /// Create a new serdata. This is primarily used by the
 /// [`Serdata`][`crate::internal::serdata::Serdata`] wrapper.
 pub fn ddsi_serdata_new(
-    sertype: &cyclonedds_sys::ddsi_sertype,
+    sertype: &UnsafeCell<cyclonedds_sys::ddsi_sertype>,
     kind: cyclonedds_sys::ddsi_serdata_kind,
 ) -> cyclonedds_sys::ddsi_serdata {
     let mut serdata = cyclonedds_sys::ddsi_serdata::default();
 
-    unsafe { cyclonedds_sys::ddsi_serdata_init(&raw mut serdata, sertype, kind) }
+    unsafe { cyclonedds_sys::ddsi_serdata_init(&raw mut serdata, sertype.get(), kind) }
     serdata
 }
 
@@ -749,7 +751,7 @@ pub fn dds_get_matched_subscriptions(
 pub(crate) unsafe extern "C" fn dds_read_with_collector_callback<T>(
     arg: *mut std::ffi::c_void,
     info: *const cyclonedds_sys::dds_sample_info_t,
-    sertype: *const cyclonedds_sys::ddsi_sertype,
+    _sertype: *const cyclonedds_sys::ddsi_sertype,
     serdata: *mut cyclonedds_sys::ddsi_serdata,
 ) -> cyclonedds_sys::dds_return_t
 where
@@ -758,7 +760,6 @@ where
     let buffer = unsafe { &mut *(arg.cast::<Vec<crate::sample::SampleOrKey<T>>>()) };
 
     let info = unsafe { &*info };
-    let _sertype = unsafe { &mut *(sertype as *mut crate::internal::sertype::Sertype<T>) };
     let serdata = unsafe { &mut *(serdata.cast::<crate::internal::serdata::Serdata<T>>()) };
 
     let valid_data = info.valid_data;

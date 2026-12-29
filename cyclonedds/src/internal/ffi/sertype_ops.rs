@@ -211,11 +211,13 @@ pub unsafe extern "C" fn equal<T>(
 where
     T: crate::Topicable,
 {
-    let lhs = unsafe { &mut *(lhs as *mut Sertype<T>) };
-    let rhs = unsafe { &mut *(rhs as *mut Sertype<T>) };
+    let lhs = unsafe { &*lhs.cast::<Sertype<T>>() };
+    let rhs = unsafe { &*rhs.cast::<Sertype<T>>() };
 
     // Also base this on the type support identifier?
-    unsafe { CStr::from_ptr(lhs.inner.type_name) == CStr::from_ptr(rhs.inner.type_name) }
+    unsafe {
+        CStr::from_ptr((*lhs.inner.get()).type_name) == CStr::from_ptr((*rhs.inner.get()).type_name)
+    }
 }
 
 /// Compute a hash for a DDS data type.
@@ -227,9 +229,9 @@ pub unsafe extern "C" fn hash<T>(sertype: *const cyclonedds_sys::ddsi_sertype) -
 where
     T: crate::Topicable,
 {
-    let sertype = unsafe { &mut *(sertype as *mut Sertype<T>) };
+    let sertype = unsafe { &*sertype.cast::<Sertype<T>>() };
 
-    let name = unsafe { CStr::from_ptr(sertype.inner.type_name) };
+    let name = unsafe { CStr::from_ptr((*sertype.inner.get()).type_name) };
     let type_size = std::mem::size_of::<T>();
 
     // Prepare the 32-bit hash by running the default hasher which produces a

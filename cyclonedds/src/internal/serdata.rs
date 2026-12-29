@@ -221,7 +221,7 @@ mod tests {
         assert_eq!(serialized_02.len(), 20);
         assert_eq!(serialized_01, serialized_02);
 
-        ffi::ddsi_sertype_unref(&mut sertype.inner);
+        ffi::ddsi_sertype_unref(sertype.inner.get_mut());
         let _ = Box::into_raw(sertype);
     }
 }

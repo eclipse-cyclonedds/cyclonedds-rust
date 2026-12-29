@@ -52,7 +52,7 @@ where
     unsafe { get_keyhash::<T>(&raw const serdata.inner, &raw mut key_hash, false) };
     assert_eq!(key_hash.value, KeyHash::from_data(data, is_md5).unwrap().0);
 
-    let restored = unsafe { from_keyhash::<T>(&raw const sertype.inner, &raw const key_hash) };
+    let restored = unsafe { from_keyhash::<T>(sertype.inner.get(), &raw const key_hash) };
     assert_eq!(restored.is_null(), is_md5);
     if !is_md5 {
         let restored = unsafe { Box::from_raw(restored.cast::<Serdata<T>>()) };
@@ -60,7 +60,7 @@ where
     }
 
     drop(serdata);
-    crate::internal::ffi::ddsi_sertype_unref(&mut sertype.inner);
+    crate::internal::ffi::ddsi_sertype_unref(sertype.inner.get_mut());
     let _ = Box::into_raw(sertype);
 }
 
@@ -147,6 +147,6 @@ fn incorrect_bounds_result_in_md5() {
     );
 
     drop(serdata);
-    crate::internal::ffi::ddsi_sertype_unref(&mut sertype.inner);
+    crate::internal::ffi::ddsi_sertype_unref(sertype.inner.get_mut());
     let _ = Box::into_raw(sertype);
 }
